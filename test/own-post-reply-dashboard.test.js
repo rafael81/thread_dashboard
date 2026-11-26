@@ -125,3 +125,15 @@ test("legacy today-post reply controls and endpoint are removed", () => {
   assert.doesNotMatch(dashboard, /오늘 게시글 대댓글 순회|today-post-reply|todayPostReply/);
   assert.doesNotMatch(server, /\/api\/terafabx\/today-post-reply|terafabxTodayPostReplyBusy|maybeRunTerafabxTodayPostReplyAutomation/);
 });
+
+test("own-post URL validation follows the operated account handle", async () => {
+  const lib = await import("../dashboard/src/lib/own-post-reply.mjs");
+  try {
+    lib.setOwnPostHandle("xibiovomwv");
+    assert.equal(lib.normalizeOwnPostUrl("https://x.com/XIBIOVOMWV/status/42?s=20"), "https://x.com/xibiovomwv/status/42");
+    assert.equal(lib.isValidOwnPostUrl("https://x.com/terafabXai/status/42"), false);
+    assert.throws(() => lib.buildOwnPostReplyPayload("batch", "https://x.com/other/status/1"), /@xibiovomwv/);
+  } finally {
+    lib.setOwnPostHandle("terafabXai");
+  }
+});

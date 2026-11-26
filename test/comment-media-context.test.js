@@ -196,3 +196,25 @@ test('Codex output schema constrains audio verdicts independently of free-form e
   assert.ok(item.properties.audio_status.enum.includes('no_speech'));
   assert.ok(item.required.includes('timeline'));
 });
+
+test('comment media Codex model defaults to gpt-6.2-sol medium and is overridable', () => {
+  assert.deepEqual(m.codexModelArgs({}), ['-m', 'gpt-6.2-sol', '-c', 'model_reasoning_effort="medium"']);
+  assert.deepEqual(m.codexModelArgs({ COMMENT_MEDIA_CODEX_MODEL: 'gpt-6.2-astra', COMMENT_MEDIA_CODEX_EFFORT: 'high' }), ['-m', 'gpt-6.2-astra', '-c', 'model_reasoning_effort="high"']);
+  assert.deepEqual(m.codexModelArgs({ COMMENT_MEDIA_CODEX_MODEL: '', COMMENT_MEDIA_CODEX_EFFORT: '' }), []);
+  assert.throws(() => m.codexModelArgs({ COMMENT_MEDIA_CODEX_MODEL: 'bad model; rm' }), /형식 오류/);
+  assert.throws(() => m.codexModelArgs({ COMMENT_MEDIA_CODEX_EFFORT: 'turbo' }), /형식 오류/);
+});
+
+test('text-only posts are recognized and get a source-text context without Codex', () => {
+  const review = { files: [], sources: [{ url: 'https://x.com/a/status/1', text: '오늘 처음으로 혼자 김치찌개를 끓여봤다. 생각보다 맛있어서 놀랐음!', media: [] }] };
+  assert.equal(m.isTextOnlyReview(review), true);
+  assert.equal(m.isTextOnlyReview({ files: [{}], sources: review.sources }), false);
+  assert.equal(m.isTextOnlyReview({ files: [], sources: [{ text: 'x', media: [{ kind: 'image' }] }] }), false);
+  const obs = m.textOnlyObservation(review);
+  assert.deepEqual(obs.media_checks, []);
+  assert.ok(obs.context_summary.includes('김치찌개'));
+  assert.ok(obs.key_points.length >= 1);
+  const validated = m.validateObservation(obs, review);
+  assert.equal(validated.verified, true);
+  assert.throws(() => m.validateObservation(m.textOnlyObservation({ files: [], sources: [{ text: 'ㅋ', media: [] }] }), { files: [] }), /문맥 부족/);
+});

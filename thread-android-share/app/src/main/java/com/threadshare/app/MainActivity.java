@@ -101,6 +101,17 @@ public class MainActivity extends Activity {
         serverUrlInput.setText(prefs.getString(API_BASE_URL_KEY, DEFAULT_API_BASE_URL));
         root.addView(serverUrlInput, matchWrap());
 
+        Button saveServerButton = new Button(this);
+        saveServerButton.setAllCaps(false);
+        saveServerButton.setText("서버 주소 저장");
+        saveServerButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View view) {
+                saveServerUrl();
+            }
+        });
+        root.addView(saveServerButton, topMargin(matchWrap(), 6));
+
         TextView sharedLabel = label("공유 URL");
         root.addView(sharedLabel, topMargin(matchWrap(), 18));
 
@@ -167,6 +178,20 @@ public class MainActivity extends Activity {
         }
         threadUrlInput.setText(threadUrl);
         postImmediately(threadUrl, true);
+    }
+
+    private void saveServerUrl() {
+        String normalized = ServerAddress.normalize(serverUrlInput.getText().toString());
+        if (normalized == null) {
+            setStatus("서버 주소 형식이 올바르지 않습니다. 예: http://100.74.184.62:3132", false);
+            return;
+        }
+        serverUrlInput.setText(normalized);
+        boolean saved = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                .edit()
+                .putString(API_BASE_URL_KEY, normalized)
+                .commit();
+        setStatus(saved ? "서버 주소 저장됨: " + normalized : "서버 주소를 저장하지 못했습니다.", saved);
     }
 
     private void submitTypedUrl() {

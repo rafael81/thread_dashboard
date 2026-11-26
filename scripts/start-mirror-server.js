@@ -8,9 +8,14 @@ const { promisify } = require("node:util");
 const execFileAsync = promisify(execFile);
 const projectRoot = path.resolve(__dirname, "..");
 const chromePath = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
-const chromePort = 9224;
-const chromeProfileRoot = path.join(projectRoot, ".data", "chrome-profiles", "gwajeuplupi-visible-9224");
-const chromeProfileName = "Profile 1";
+// Load .env before reading instance settings so a second account instance can
+// override the headed Chrome port/profile. Inherited env still wins.
+if (require.main === module) loadProjectEnv();
+const chromePort = Number(process.env.CHROME_PORT || 9224);
+const chromeProfileRoot = process.env.MIRROR_CHROME_PROFILE_ROOT
+  ? path.resolve(projectRoot, process.env.MIRROR_CHROME_PROFILE_ROOT)
+  : path.join(projectRoot, ".data", "chrome-profiles", "gwajeuplupi-visible-9224");
+const chromeProfileName = process.env.MIRROR_CHROME_PROFILE_NAME || "Profile 1";
 
 function loadProjectEnv(envPath = path.join(projectRoot, ".env")) {
   if (!fs.existsSync(envPath)) return { loaded: false, path: envPath };
@@ -41,7 +46,7 @@ async function chromeCdpIsReady() {
 async function listenerProcesses() {
   let stdout = "";
   try {
-    ({ stdout } = await execFileAsync("lsof", ["-tiTCP:9224", "-sTCP:LISTEN"]));
+    ({ stdout } = await execFileAsync("lsof", [`-tiTCP:${chromePort}`, "-sTCP:LISTEN"]));
   } catch (error) {
     if (error.code === 1) return [];
     throw error;

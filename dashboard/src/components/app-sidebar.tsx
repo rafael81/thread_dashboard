@@ -1,13 +1,11 @@
 import {
+  ActivityIcon,
   CalendarClockIcon,
   CheckCircle2Icon,
   CircleHelpIcon,
   CommandIcon,
-  LinkIcon,
-  CircleDollarSignIcon,
   SearchIcon,
   Settings2Icon,
-  ScaleIcon,
   SparklesIcon,
   BadgeCheckIcon,
   BookOpenIcon,
@@ -30,11 +28,9 @@ const viewItems = [
   { id: "discovered", title: "발굴됨", icon: <SparklesIcon /> },
   { id: "scheduled", title: "게시예정", icon: <CalendarClockIcon /> },
   { id: "posted", title: "게시됨", icon: <CheckCircle2Icon /> },
-  { id: "coupang-performance", title: "쿠팡 실적", icon: <LinkIcon /> },
-  { id: "naver-adpost", title: "애드포스트 수익", icon: <CircleDollarSignIcon /> },
   { id: "automation", title: "자동화", icon: <Settings2Icon /> },
   { id: "home-verified", title: "파란체크 자동댓글", icon: <BadgeCheckIcon /> },
-  { id: "inssider-pending", title: "인싸이더 판결중", icon: <ScaleIcon /> },
+  { id: "service-status", title: "외부 서비스 상태", icon: <ActivityIcon /> },
   { id: "saved-articles", title: "아티클", icon: <BookOpenIcon />, href: "/articles" },
 ]
 
@@ -49,6 +45,8 @@ export function AppSidebar({
   onViewChange: (view: string) => void
   summary: Record<string, unknown>
   terafabx?: {
+    xHandle?: string
+    chromePort?: number
     comment?: { enabled?: boolean }
     heart?: { enabled?: boolean }
   }
@@ -124,8 +122,9 @@ export function AppSidebar({
       <SidebarFooter>
         <NavUser
           user={{
-            name: "@terafabXai",
-            email: "Chrome 9224",
+            // Servers that predate xHandle only ever ran @terafabXai on Chrome 9224.
+            name: `@${terafabx?.xHandle || "terafabXai"}`,
+            email: `Chrome ${terafabx?.chromePort || 9224}`,
             avatar: "",
           }}
         />

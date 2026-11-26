@@ -215,9 +215,9 @@ function StoryLabels({ story }: { story: NonNullable<DashboardRow["story"]> }) {
   const imageReply = story.replyFormat === "images" || (story.format === "image_carousel" && story.replyFormat !== "text")
   if (story.type === "info") {
     return (
-      <span className="inline-flex flex-wrap items-center gap-1.5" aria-label="해설글">
-        <Badge variant="outline" className="border-sky-300 bg-sky-50 text-sky-700 dark:border-sky-700 dark:bg-sky-950 dark:text-sky-200">해설글</Badge>
-        <Badge variant="secondary">단일 글</Badge>
+      <span className="inline-flex flex-wrap items-center gap-1.5" aria-label="템플릿">
+        <Badge variant="outline" className="border-sky-300 bg-sky-50 text-sky-700 dark:border-sky-700 dark:bg-sky-950 dark:text-sky-200">{story.series || "경제·테크 해설 (db_goyoung형)"}</Badge>
+        <Badge variant="secondary">{story.replies?.length ? `스레드 · 답글 ${story.replies.length}개` : "단일 글"}</Badge>
       </span>
     )
   }
@@ -808,13 +808,20 @@ export function DataTable(props: DataTableProps) {
         accessorFn: (row: DashboardRow) => row.replyCompletion?.percentage ?? -1,
         header: "대댓글 완료율",
         cell: ({ row }: { row: { original: DashboardRow } }) => {
-          if (row.original.story && /^(daily-ten:|creative:)/.test(row.original.canonicalUrl)) {
-            const story = row.original.story
-            return <div className="text-sm"><Badge variant={story.completedReplyCount === story.replies.length ? "secondary" : "outline"}>결말 답글 {story.completedReplyCount}/{story.replies.length}</Badge></div>
-          }
+          const story = row.original.story
+          const storyReplyBadge = story && story.replies?.length ? (
+            <div className="mt-1">
+              <Badge variant={story.completedReplyCount === story.replies.length ? "secondary" : "outline"}>결말 답글 {story.completedReplyCount}/{story.replies.length}</Badge>
+            </div>
+          ) : null
           const completion = row.original.replyCompletion
           if (!completion) {
-            return <span className="text-xs text-muted-foreground">집계 전</span>
+            return (
+              <div className="text-sm">
+                <span className="text-xs text-muted-foreground">집계 전</span>
+                {storyReplyBadge}
+              </div>
+            )
           }
           const xDisplay = completion.xDisplayReplyCount ?? completion.rawReplyCount ?? null
           const metric = (
@@ -844,6 +851,7 @@ export function DataTable(props: DataTableProps) {
                       ? "status API · X 표시 수"
                       : "X 표시 수 추정"}
               </div>
+              {storyReplyBadge}
             </div>
           )
           return row.original.xPostUrl ? (

@@ -223,7 +223,7 @@ async function uploadGeminiImages(cdp, namespace, imagePaths) {
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   if (!args.prompt || !args.out || !args.cdp) throw new Error("--prompt, --out, --cdp가 필요합니다.");
-  const prompt = fs.readFileSync(args.prompt, "utf8");
+  const prompt = require("../lib/content-language").localizePrompt(fs.readFileSync(args.prompt, "utf8"));
   const minLength = Math.max(1, Number(args["min-length"] || 6));
   const timeoutMs = Math.max(60000, Number(process.env.TERAFABX_GEMINI_SCRIPT_TIMEOUT_MS || 300000));
   const namespace = geminiAgentBrowserNamespace(args.cdp);

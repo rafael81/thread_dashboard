@@ -13,7 +13,6 @@ const {
   buildTerafabxOwnPostReplyTarget,
   cachedTerafabxOwnPostRootContext,
   analyzeTerafabxOwnPostRootContext,
-  parseTerafabxDirectContext,
   isConfirmedTerafabxGrokContext,
   classifyTerafabxOwnPostReplies,
   isTerafabxAdComment,
@@ -131,48 +130,12 @@ function xStatusUrlAt(timestampMs, sequence = 1n) {
   return `https://x.com/terafabXai/status/${id}`;
 }
 
-test("direct Codex media context is accepted only after media verification", () => {
-  const parsed = parseTerafabxDirectContext(JSON.stringify({
-    context_summary: "주황색 고양이가 커튼 레일 사이에 올라가 배가 눌린 장면을 장난스럽게 보여주는 게시물이다.",
-    key_points: ["고양이가 높은 커튼 레일에 올라감"],
-    observed_media: ["영상에서 고양이가 자세를 바꾸며 움직임"],
-    uncertainties: ["실제로 끼어 움직이지 못하는지는 불확실"],
-    verified_media: true,
-  }));
-  assert.equal(parsed.provider, "direct-codex-context");
-  assert.equal(isConfirmedTerafabxGrokContext(parsed), true);
-  assert.throws(() => parseTerafabxDirectContext(JSON.stringify({
-    context_summary: "텍스트만 확인했고 첨부 영상은 확인하지 못한 분석 결과다.",
-    key_points: ["영상 확인 실패"],
-    verified_media: false,
-  })), /미디어 검증/);
-});
-
-test("own-post root context falls back from Grok Web to direct media analysis", async () => {
-  const calls = [];
-  const result = await analyzeTerafabxOwnPostRootContext(
+test("own-post root context fails without a Codex fallback when web analysis fails", async () => {
+  await assert.rejects(analyzeTerafabxOwnPostRootContext(
     "https://x.com/terafabXai/status/9999999999999999999",
     { rootPost: { text: "고양이가 커튼 위에 올라간 영상" } },
-    {
-      skipCache: true,
-      persistCache: false,
-      analyzeGrok: async () => {
-        calls.push("grok");
-        throw new Error("Grok Web quota");
-      },
-      analyzeDirect: async () => {
-        calls.push("direct");
-        return {
-          contextSummary: "고양이가 커튼 레일 위에서 몸을 움직이고 배가 레일 사이로 나온 장면을 확인했다.",
-          keyPoints: ["영상 대표 프레임에서 고양이 움직임 확인"],
-          rawPreview: '{"verified_media":true}',
-          provider: "direct-codex-context",
-        };
-      },
-    },
-  );
-  assert.deepEqual(calls, ["grok", "direct"]);
-  assert.equal(result.provider, "direct-codex-context");
+    { skipCache: true, persistCache: false, analyzeGrok: async () => { throw new Error("web quota"); } },
+  ), (error) => error.code === "TERAFABX_CONTEXT_REQUIRED");
 });
 
 test("an uncertain X submission is recovered from the target reply conversation", async () => {
@@ -252,7 +215,7 @@ test("full coverage discovery paginates and preserves reply-bearing roots in the
   ]);
 });
 
-test("conversation 404 uses soft backoff and legacy hard tombstones no longer block", async () => {
+test("first conversation 404 ignores that root for its coverage window and legacy tombstones no longer block", async () => {
   const now = Date.parse("2026-07-28T12:00:00.000Z");
   const rootUrl = xStatusUrlAt(now - 60 * 60 * 1000, 11n);
   const api404 = new Error(
@@ -264,15 +227,13 @@ test("conversation 404 uses soft backoff and legacy hard tombstones no longer bl
 
   const unavailableRoots = markTerafabxOwnPostUnavailableRoot({}, rootUrl, api404, { now });
   assert.equal(unavailableRoots[rootUrl].reason, "conversation_api_404");
-  assert.equal(unavailableRoots[rootUrl].severity, "soft");
+  assert.equal(unavailableRoots[rootUrl].severity, "hard");
   assert.equal(unavailableRoots[rootUrl].failureCount, 1);
   assert.ok(unavailableRoots[rootUrl].retryAfter);
   assert.equal(isTerafabxOwnPostRootUnavailable(unavailableRoots, rootUrl, now), true);
-  // Soft backoff expires → root is selectable again.
-  assert.equal(
-    isTerafabxOwnPostRootUnavailable(unavailableRoots, rootUrl, now + 31 * 60 * 1000),
-    false,
-  );
+  // No 30-min retry: still ignored hours later, for the whole 3-day coverage window.
+  assert.equal(isTerafabxOwnPostRootUnavailable(unavailableRoots, rootUrl, now + 31 * 60 * 1000), true);
+  assert.equal(isTerafabxOwnPostRootUnavailable(unavailableRoots, rootUrl, now + 3 * 24 * 60 * 60 * 1000), true);
   // Legacy 7d tombstones without severity/retryAfter are dropped.
   assert.deepEqual(
     normalizeTerafabxOwnPostUnavailableRoots({
@@ -314,7 +275,7 @@ test("conversation 404 uses soft backoff and legacy hard tombstones no longer bl
       exhausted: true,
     }),
   });
-  assert.equal(afterSoft.backlog.some((item) => item.url === rootUrl), true);
+  assert.equal(afterSoft.backlog.some((item) => item.url === rootUrl), false);
 });
 
 test("full coverage drops roots older than 72 hours and stops profile pagination at the boundary", async () => {
@@ -544,7 +505,7 @@ test("reply-count refresh selects never-checked and stalest posted roots first",
   assert.equal(targets.some((item) => item.url === olderThanThreeDays), false);
 });
 
-test("reply-count refresh soft-backs off conversation 404 but still updates X display count", async () => {
+test("reply-count refresh ignores conversation after 404 but still updates X display count", async () => {
   const now = Date.parse("2026-07-28T12:00:00.000Z");
   const rootUrl = xStatusUrlAt(now - 60 * 60 * 1000, 21n);
   let state = {
@@ -585,9 +546,9 @@ test("reply-count refresh soft-backs off conversation 404 but still updates X di
   assert.equal(state.ownPostReplyCoverage[rootUrl].rootPostText, "과거 정상 스냅샷");
   assert.equal(state.ownPostReplyCoverage[rootUrl].rawReplyCount, 14);
   assert.equal(state.ownPostReplyCoverage[rootUrl].lastConversationRawReplyCount, 3);
-  assert.equal(state.ownPostUnavailableRoots[rootUrl].severity, "soft");
+  assert.equal(state.ownPostUnavailableRoots[rootUrl].severity, "hard");
   assert.equal(state.ownPostUnavailableRoots[rootUrl].failureCount, 1);
-  // During soft backoff: still selected for status-only, conversation disallowed.
+  // After a 404: still selected for status-only, conversation disallowed.
   const duringSoft = selectTerafabxReplyCountRefreshTargets(state, [], {
     now: now + 60_000,
     staleMs: 0,
@@ -595,16 +556,15 @@ test("reply-count refresh soft-backs off conversation 404 but still updates X di
   });
   assert.equal(duringSoft.length, 1);
   assert.equal(duringSoft[0].conversationAllowed, false);
-  // After soft expiry: conversation allowed again.
-  const afterSoft = selectTerafabxReplyCountRefreshTargets(state, [], {
+  // 31 minutes later the root is still ignored (no soft retry).
+  const later = selectTerafabxReplyCountRefreshTargets(state, [], {
     now: now + 31 * 60 * 1000,
     staleMs: 0,
     limit: 10,
   });
-  assert.equal(afterSoft[0].conversationAllowed, true);
-  // raw growth reopens coverage backlog once conversation baseline is behind.
+  assert.equal(later.every((item) => item.url !== rootUrl || item.conversationAllowed === false), true);
   const reopened = collectTerafabxOwnPostCoverageReopenRoots(state, { now: now + 31 * 60 * 1000 });
-  assert.equal(reopened.some((item) => item.url === rootUrl), true);
+  assert.equal(reopened.some((item) => item.url === rootUrl), false);
   state.ownPostUnavailableRoots = clearTerafabxOwnPostUnavailableRoot(
     state.ownPostUnavailableRoots,
     rootUrl,
@@ -613,7 +573,7 @@ test("reply-count refresh soft-backs off conversation 404 but still updates X di
   assert.equal(isTerafabxOwnPostRootUnavailable(state.ownPostUnavailableRoots, rootUrl, now + 31 * 60 * 1000), false);
 });
 
-test("reply-count refresh clears soft backoff after successful conversation", async () => {
+test("reply-count refresh keeps a 404 root ignored instead of retrying its conversation", async () => {
   const now = Date.parse("2026-07-28T12:00:00.000Z");
   const rootUrl = xStatusUrlAt(now - 60 * 60 * 1000, 22n);
   let state = {
@@ -634,7 +594,7 @@ test("reply-count refresh clears soft backoff after successful conversation", as
       { now: now - 40 * 60 * 1000 },
     ),
   };
-  // Soft expired so conversation is allowed.
+  // 404 forty minutes ago: root stays ignored.
   const result = await runTerafabxReplyCountRefresh({
     now,
     staleMs: 0,
@@ -657,11 +617,10 @@ test("reply-count refresh clears soft backoff after successful conversation", as
       truncated: false,
     }),
   });
-  assert.equal(result.updatedCount, 1);
-  assert.equal(state.ownPostUnavailableRoots[rootUrl], undefined);
-  assert.equal(state.ownPostReplyCoverage[rootUrl].rawReplyCount, 5);
-  assert.equal(state.ownPostReplyCoverage[rootUrl].lastConversationRawReplyCount, 5);
-  assert.equal(state.ownPostReplyCoverage[rootUrl].totalEligibleCount, 1);
+  // 40 minutes after the 404 the conversation is not fetched again.
+  assert.equal(result.updatedCount, 0);
+  assert.equal(state.ownPostUnavailableRoots[rootUrl].severity, "hard");
+  assert.equal(state.ownPostReplyCoverage[rootUrl].lastConversationRawReplyCount, undefined);
 });
 
 test("scheduled reply-count refresh persists complete conversations and preserves failed snapshots", async () => {

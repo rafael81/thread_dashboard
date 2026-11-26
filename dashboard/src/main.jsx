@@ -22,6 +22,7 @@ import { toast } from "sonner";
 import { AppSidebar } from "@/components/app-sidebar";
 import { AutomationLiveBoard } from "@/components/automation-live-board";
 import { HomeVerifiedBoard } from "@/components/home-verified-board";
+import { ServiceStatusBoard } from "@/components/service-status-board";
 import { ChartAreaInteractive } from "@/components/chart-area-interactive";
 import { DataTable } from "@/components/data-table";
 import { SiteHeader } from "@/components/site-header";
@@ -65,7 +66,9 @@ import {
 import {
   buildOwnPostReplyPayload,
   deriveOwnPostReplyViewState,
+  getOwnPostHandle,
   normalizeOwnPostUrl,
+  setOwnPostHandle,
 } from "@/lib/own-post-reply.mjs";
 import "./styles.css";
 
@@ -104,544 +107,6 @@ function won(value) {
 
 function percent(value) {
   return `${(Number(value || 0) * 100).toFixed(1)}%`;
-}
-
-function formatCoupangDate(value) {
-  const text = String(value || "");
-  if (!/^\d{8}$/.test(text)) return value || "-";
-  return `${text.slice(0, 4)}-${text.slice(4, 6)}-${text.slice(6, 8)}`;
-}
-
-function compactCoupangDate(value) {
-  return String(value || "").replace(/\D/g, "");
-}
-
-function inputCoupangDate(value) {
-  const text = compactCoupangDate(value);
-  if (!/^\d{8}$/.test(text)) return "";
-  return `${text.slice(0, 4)}-${text.slice(4, 6)}-${text.slice(6, 8)}`;
-}
-
-function kstDateInput(offsetDays = 0) {
-  const date = new Date();
-  date.setDate(date.getDate() + offsetDays);
-  return new Intl.DateTimeFormat("sv-SE", {
-    timeZone: "Asia/Seoul",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(date);
-}
-
-function defaultCoupangRange() {
-  const today = kstDateInput();
-  return { startDate: kstDateInput(-29), endDate: today, preset: "30d" };
-}
-
-function ymdDate(value) {
-  const text = compactCoupangDate(value);
-  if (!/^\d{8}$/.test(text)) return null;
-  return new Date(`${text.slice(0, 4)}-${text.slice(4, 6)}-${text.slice(6, 8)}T00:00:00+09:00`);
-}
-
-function shiftYmd(value, days) {
-  const date = ymdDate(value);
-  if (!date) return "";
-  date.setDate(date.getDate() + days);
-  return formatCoupangDateInput(date);
-}
-
-function formatCoupangDateInput(date) {
-  return new Intl.DateTimeFormat("sv-SE", {
-    timeZone: "Asia/Seoul",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(date).replace(/-/g, "");
-}
-
-function sumCoupangOrdersBetween(rows, startDate, endDate) {
-  const start = compactCoupangDate(startDate);
-  const end = compactCoupangDate(endDate);
-  return rows.reduce((total, row) => {
-    const date = compactCoupangDate(row.date);
-    if (date && date >= start && date <= end) return total + Number(row.order || 0);
-    return total;
-  }, 0);
-}
-
-function coupangWeeklyGrowth(rows, endDate) {
-  const end = compactCoupangDate(endDate);
-  const recentStart = shiftYmd(end, -6);
-  const previousEnd = shiftYmd(recentStart, -1);
-  const previousStart = shiftYmd(previousEnd, -6);
-  const recentOrders = sumCoupangOrdersBetween(rows, recentStart, end);
-  const previousOrders = sumCoupangOrdersBetween(rows, previousStart, previousEnd);
-  const rate = previousOrders > 0 ? ((recentOrders - previousOrders) / previousOrders) * 100 : recentOrders > 0 ? 100 : 0;
-  const rounded = Math.abs(rate) >= 10 ? Math.round(rate) : Math.round(rate * 10) / 10;
-  return {
-    recentOrders,
-    previousOrders,
-    recentStart,
-    recentEnd: end,
-    previousStart,
-    previousEnd,
-    rate: rounded,
-    trend: rounded >= 0 ? "증가" : "감소",
-    label: `${rounded > 0 ? "+" : ""}${rounded}%`,
-  };
-}
-
-function InssiderPending({ data, loading, error, onReload, onSave, busy }) {
-  const rows = data?.rows || [];
-  const categories = data?.categories || [];
-  const categoryCounts = data?.summary?.categoryCounts || {};
-
-  return (
-    <div className="grid gap-4 px-4 lg:px-6">
-      <div className="grid gap-4 md:grid-cols-3">
-        <Card>
-          <CardHeader className="pb-2">
-            <CardDescription>판결중 글</CardDescription>
-            <CardTitle>{loading ? "-" : compact(data?.summary?.totalCount)}</CardTitle>
-          </CardHeader>
-          <CardContent className="text-sm text-muted-foreground">
-            연애·결혼, 직장·사회만 필터링
-          </CardContent>
-        </Card>
-        {categories.map((category) => (
-          <Card key={category.code}>
-            <CardHeader className="pb-2">
-              <CardDescription>{category.name}</CardDescription>
-              <CardTitle>{compact(categoryCounts[category.code])}</CardTitle>
-            </CardHeader>
-            <CardContent className="text-sm text-muted-foreground">
-              카테고리 코드 {category.code}
-            </CardContent>
-          </Card>
-        ))}
-      </div>
-
-      {error ? (
-        <Alert variant="destructive">
-          <AlertTitle>인싸이더 조회 실패</AlertTitle>
-          <AlertDescription>{error}</AlertDescription>
-        </Alert>
-      ) : null}
-
-      <Card>
-        <CardHeader className="gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <CardTitle className="flex items-center gap-2">
-              <ScaleIcon className="size-5" />
-              인싸이더 판결중
-            </CardTitle>
-            <CardDescription>
-              `postKind=D`이고 판결 종료 시간이 아직 지나지 않은 글만 표시합니다.
-            </CardDescription>
-          </div>
-          <Button variant="outline" disabled={busy || loading} onClick={onReload}>
-            {busy ? <Loader2Icon data-icon="inline-start" className="animate-spin" /> : <RefreshCcwIcon data-icon="inline-start" />}
-            새로고침
-          </Button>
-        </CardHeader>
-        <CardContent className="grid gap-3">
-          {loading ? (
-            <>
-              <Skeleton className="h-28 rounded-lg" />
-              <Skeleton className="h-28 rounded-lg" />
-              <Skeleton className="h-28 rounded-lg" />
-            </>
-          ) : rows.length ? rows.map((row) => (
-            <article key={`${row.categoryCode}-${row.id}`} className="grid gap-3 rounded-lg border p-4 sm:grid-cols-[96px_minmax(0,1fr)]">
-              <div className="aspect-square overflow-hidden rounded-md bg-muted">
-                {row.thumbnailUrl ? (
-                  <img className="h-full w-full object-cover" src={row.thumbnailUrl} alt="" loading="lazy" />
-                ) : (
-                  <div className="flex h-full items-center justify-center text-muted-foreground">
-                    <ScaleIcon className="size-6" />
-                  </div>
-                )}
-              </div>
-              <div className="min-w-0 space-y-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <Badge variant="secondary">{row.categoryName}</Badge>
-                  <Badge variant="outline">판결중 · {formatDate(row.debateEndAt)}</Badge>
-                  <span className="text-xs text-muted-foreground">
-                    조회 {row.viewCntDisplay} · 댓글 {row.commentCntDisplay} · 추천 {row.likeCntDisplay}
-                  </span>
-                </div>
-                <h3 className="line-clamp-2 text-base font-semibold">{row.title || "제목 없음"}</h3>
-                <p className="line-clamp-2 text-sm text-muted-foreground">{row.preview || "미리보기 없음"}</p>
-                <div className="grid gap-2 text-sm sm:grid-cols-2">
-                  <div className="rounded-md border px-3 py-2">
-                    <div className="text-xs text-muted-foreground">찬성 {compact(row.prosCnt)}</div>
-                    <div className="line-clamp-1 font-medium">{row.prosText || "-"}</div>
-                  </div>
-                  <div className="rounded-md border px-3 py-2">
-                    <div className="text-xs text-muted-foreground">반대 {compact(row.consCnt)}</div>
-                    <div className="line-clamp-1 font-medium">{row.consText || "-"}</div>
-                  </div>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <Button size="sm" disabled={Boolean(busy)} onClick={() => onSave(row)}>
-                    {busy === `inssider-save-${row.id}` ? <Loader2Icon data-icon="inline-start" className="animate-spin" /> : <SparklesIcon data-icon="inline-start" />}
-                    대시보드 저장
-                  </Button>
-                  <Button size="sm" variant="outline" asChild>
-                    <a href={row.url} target="_blank" rel="noreferrer">
-                      <ExternalLinkIcon data-icon="inline-start" />
-                      원문 열기
-                    </a>
-                  </Button>
-                </div>
-              </div>
-            </article>
-          )) : (
-            <div className="rounded-lg border p-6 text-center text-sm text-muted-foreground">
-              현재 조건에 맞는 판결중 글이 없습니다.
-            </div>
-          )}
-        </CardContent>
-      </Card>
-    </div>
-  );
-}
-
-
-function profileInitial(handle) {
-  return String(handle || "?").replace(/^@/, "").slice(0, 1).toUpperCase() || "?";
-}
-
-function profileAvatarUrl(profile, targetUrl) {
-  const saved = String(profile?.avatarUrl || "").trim();
-  if (saved) return saved;
-  return targetUrl ? `/api/terafabx/avatar?url=${encodeURIComponent(targetUrl)}` : "";
-}
-
-function ProfileAvatar({ profile, targetUrl }) {
-  const src = profileAvatarUrl(profile, targetUrl);
-  const href = profile?.profileUrl || targetUrl || "#";
-  const hasHref = Boolean(profile?.profileUrl || targetUrl);
-  return (
-    <a
-      href={href}
-      target={hasHref ? "_blank" : undefined}
-      rel={hasHref ? "noreferrer" : undefined}
-      className="relative mt-1 flex size-11 shrink-0 items-center justify-center overflow-hidden rounded-full border bg-muted text-sm font-semibold text-muted-foreground"
-      aria-label={profile?.handle ? `@${profile.handle} 프로필` : "프로필"}
-    >
-      <span className="absolute inset-0 grid place-items-center">{profileInitial(profile?.handle)}</span>
-      {src ? (
-        <img
-          src={src}
-          alt=""
-          className="relative size-full object-cover"
-          loading="lazy"
-          referrerPolicy="no-referrer"
-          onError={(event) => {
-            event.currentTarget.style.display = "none";
-          }}
-        />
-      ) : null}
-    </a>
-  );
-}
-
-function GrokContextBlock({ context }) {
-  const summary = String(context?.summary || context?.contextSummary || "").trim();
-  const keyPoints = Array.isArray(context?.keyPoints)
-    ? context.keyPoints.map((item) => String(item || "").trim()).filter(Boolean)
-    : [];
-  if (!summary && !keyPoints.length) return null;
-  return (
-    <div className="grid gap-1">
-      <div className="text-xs font-medium text-muted-foreground">Grok 문맥 분석</div>
-      {summary ? <p className="text-muted-foreground">{summary}</p> : null}
-      {keyPoints.length ? (
-        <div className="flex flex-wrap gap-1">
-          {keyPoints.map((point, index) => (
-            <Badge key={`${point}-${index}`} variant="outline" className="max-w-full whitespace-normal text-left font-normal">
-              {point}
-            </Badge>
-          ))}
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
-
-function CoupangPerformance({ data, loading, range, onRangeChange, onPreset, onReload, busy }) {
-  const coupang = data?.coupang || {};
-  const totals = coupang.totals || {};
-  const rows = (coupang.rows || []).slice().reverse();
-  const today = kstDateInput();
-  const weeklyGrowth = coupangWeeklyGrowth(coupang.rows || [], coupang.endDate || compactCoupangDate(range.endDate));
-  const GrowthIcon = weeklyGrowth.rate >= 0 ? TrendingUpIcon : TrendingDownIcon;
-
-  return (
-    <>
-    <div className="grid grid-cols-1 gap-4 *:data-[slot=card]:bg-gradient-to-t *:data-[slot=card]:from-primary/5 *:data-[slot=card]:to-card *:data-[slot=card]:shadow-xs @xl/main:grid-cols-2 @5xl/main:grid-cols-4 dark:*:data-[slot=card]:bg-card">
-      <Card className="@container/card">
-        <CardHeader>
-          <CardDescription>주문 증가율</CardDescription>
-          <CardTitle className="text-2xl font-semibold tabular-nums @[250px]/card:text-3xl">
-            {loading ? "-" : weeklyGrowth.label}
-          </CardTitle>
-          <CardAction>
-            <Badge variant="outline">
-              <GrowthIcon />
-              지난주 대비
-            </Badge>
-          </CardAction>
-        </CardHeader>
-        <CardFooter className="flex-col items-start gap-1.5 text-sm">
-          <div className="line-clamp-1 flex gap-2 font-medium">
-            최근 7일 {compact(weeklyGrowth.recentOrders)}건 · 이전 7일 {compact(weeklyGrowth.previousOrders)}건
-          </div>
-          <div className="text-muted-foreground">
-            {formatCoupangDate(weeklyGrowth.recentStart)} ~ {formatCoupangDate(weeklyGrowth.recentEnd)}
-          </div>
-        </CardFooter>
-      </Card>
-      <Card className="@container/card">
-        <CardHeader>
-          <CardDescription>최근 30일 주문</CardDescription>
-          <CardTitle className="text-2xl font-semibold tabular-nums @[250px]/card:text-3xl">
-            {loading ? "-" : compact(totals.order)}
-          </CardTitle>
-          <CardAction>
-            <Badge variant="outline">
-              <LinkIcon />
-              {range.preset === "30d" ? "30일" : "선택기간"}
-            </Badge>
-          </CardAction>
-        </CardHeader>
-        <CardFooter className="flex-col items-start gap-1.5 text-sm">
-          <div className="line-clamp-1 flex gap-2 font-medium">
-            거래액 {loading ? "-" : won(totals.gmv)} · 수수료 {loading ? "-" : won(totals.commission)}
-          </div>
-          <div className="text-muted-foreground">
-            {formatCoupangDate(coupang.startDate)} ~ {formatCoupangDate(coupang.endDate)}
-          </div>
-        </CardFooter>
-      </Card>
-    </div>
-    <Card id="coupang-performance">
-      <CardHeader className="gap-3 sm:flex-row sm:items-start sm:justify-between">
-        <div>
-          <CardTitle className="flex items-center gap-2">
-            <LinkIcon className="size-5" />
-            쿠팡 파트너스 실적
-          </CardTitle>
-          <CardDescription>
-            {coupang.ok === false ? coupang.error : `${formatCoupangDate(coupang.startDate)} ~ ${formatCoupangDate(coupang.endDate)} · 최근 갱신 ${formatDate(coupang.fetchedAt)}`}
-          </CardDescription>
-        </div>
-        <Button variant="outline" size="sm" disabled={busy || loading} onClick={onReload}>
-          {busy ? <Loader2Icon data-icon="inline-start" className="animate-spin" /> : <RefreshCcwIcon data-icon="inline-start" />}
-          새로고침
-        </Button>
-      </CardHeader>
-      <CardContent className="grid gap-4">
-        <div className="grid gap-3 rounded-lg border p-3">
-          <div className="flex flex-wrap gap-2">
-            <Button size="sm" variant={range.preset === "today" ? "default" : "outline"} disabled={busy || loading} onClick={() => onPreset("today")}>오늘</Button>
-            <Button size="sm" variant={range.preset === "7d" ? "default" : "outline"} disabled={busy || loading} onClick={() => onPreset("7d")}>최근 7일</Button>
-            <Button size="sm" variant={range.preset === "30d" ? "default" : "outline"} disabled={busy || loading} onClick={() => onPreset("30d")}>최근 30일</Button>
-            <Button size="sm" variant={range.preset === "month" ? "default" : "outline"} disabled={busy || loading} onClick={() => onPreset("month")}>이번 달</Button>
-          </div>
-          <div className="grid gap-2 sm:grid-cols-[minmax(0,180px)_minmax(0,180px)_auto]">
-            <Input
-              type="date"
-              max={range.endDate || today}
-              value={range.startDate}
-              onChange={(event) => onRangeChange({ ...range, startDate: event.target.value, preset: "custom" })}
-            />
-            <Input
-              type="date"
-              min={range.startDate}
-              max={today}
-              value={range.endDate}
-              onChange={(event) => onRangeChange({ ...range, endDate: event.target.value, preset: "custom" })}
-            />
-            <Button variant="outline" disabled={busy || loading} onClick={onReload}>
-              적용
-            </Button>
-          </div>
-        </div>
-        <div className="grid grid-cols-2 gap-2 md:grid-cols-5">
-          <div className="rounded-lg border p-3">
-            <div className="text-xs text-muted-foreground">수수료</div>
-            <div className="text-xl font-semibold tabular-nums">{loading ? "-" : won(totals.commission)}</div>
-          </div>
-          <div className="rounded-lg border p-3">
-            <div className="text-xs text-muted-foreground">거래액</div>
-            <div className="text-xl font-semibold tabular-nums">{loading ? "-" : won(totals.gmv)}</div>
-          </div>
-          <div className="rounded-lg border p-3">
-            <div className="text-xs text-muted-foreground">주문</div>
-            <div className="text-xl font-semibold tabular-nums">{loading ? "-" : compact(totals.order)}</div>
-          </div>
-          <div className="rounded-lg border p-3">
-            <div className="text-xs text-muted-foreground">클릭</div>
-            <div className="text-xl font-semibold tabular-nums">{loading ? "-" : compact(totals.click)}</div>
-          </div>
-          <div className="rounded-lg border p-3">
-            <div className="text-xs text-muted-foreground">전환율</div>
-            <div className="text-xl font-semibold tabular-nums">{loading ? "-" : percent(totals.conversionRate)}</div>
-          </div>
-        </div>
-        <div className="overflow-hidden rounded-lg border">
-          <div className="grid grid-cols-[1fr_72px_72px_92px_92px] gap-2 bg-muted px-3 py-2 text-xs font-medium text-muted-foreground">
-            <span>일자</span>
-            <span className="text-right">클릭</span>
-            <span className="text-right">주문</span>
-            <span className="text-right">거래액</span>
-            <span className="text-right">수수료</span>
-          </div>
-          {rows.length ? rows.map((row) => (
-            <div key={`${row.date}-${row.subId || "none"}`} className="grid grid-cols-[1fr_72px_72px_92px_92px] gap-2 border-t px-3 py-2 text-sm">
-              <span className="tabular-nums">{formatCoupangDate(row.date)}</span>
-              <span className="text-right tabular-nums">{compact(row.click)}</span>
-              <span className="text-right tabular-nums">{compact(row.order)}</span>
-              <span className="text-right tabular-nums">{won(row.gmv)}</span>
-              <span className="text-right font-medium tabular-nums">{won(row.commission)}</span>
-            </div>
-          )) : (
-            <div className="border-t px-3 py-4 text-sm text-muted-foreground">
-              실적 데이터가 없습니다.
-            </div>
-          )}
-        </div>
-      </CardContent>
-    </Card>
-    </>
-  );
-}
-
-function NaverAdpostRevenue({ data, loading, range, onRangeChange, onPreset, onReload, busy, error }) {
-  const adpost = data?.adpost || {};
-  const totals = adpost.totals || {};
-  const balance = adpost.balance || {};
-  const rows = (adpost.rows || []).slice().reverse();
-  const today = kstDateInput();
-
-  return (
-    <div className="grid gap-4">
-      {error ? (
-        <Alert variant="destructive">
-          <AlertTitle>애드포스트 수익 조회 실패</AlertTitle>
-          <AlertDescription>{error}</AlertDescription>
-        </Alert>
-      ) : null}
-      <div className="grid grid-cols-2 gap-3 @5xl/main:grid-cols-4">
-        <Card className="@container/card bg-gradient-to-t from-primary/5 to-card shadow-xs">
-          <CardHeader>
-            <CardDescription>현재 잔액</CardDescription>
-            <CardTitle className="text-2xl font-semibold tabular-nums @[250px]/card:text-3xl">
-              {loading ? "-" : won(balance.current)}
-            </CardTitle>
-          </CardHeader>
-          <CardFooter className="text-sm text-muted-foreground">전환 가능 금액</CardFooter>
-        </Card>
-        <Card className="@container/card bg-gradient-to-t from-primary/5 to-card shadow-xs">
-          <CardHeader>
-            <CardDescription>선택 기간 수익</CardDescription>
-            <CardTitle className="text-2xl font-semibold tabular-nums @[250px]/card:text-3xl">
-              {loading ? "-" : won(totals.revenueAmount)}
-            </CardTitle>
-          </CardHeader>
-          <CardFooter className="text-sm text-muted-foreground">
-            {formatCoupangDate(adpost.startDate)} ~ {formatCoupangDate(adpost.endDate)}
-          </CardFooter>
-        </Card>
-        <Card className="@container/card bg-gradient-to-t from-primary/5 to-card shadow-xs">
-          <CardHeader>
-            <CardDescription>광고 노출</CardDescription>
-            <CardTitle className="text-2xl font-semibold tabular-nums @[250px]/card:text-3xl">
-              {loading ? "-" : compact(totals.impressionCount)}
-            </CardTitle>
-          </CardHeader>
-          <CardFooter className="text-sm text-muted-foreground">선택 기간 누적</CardFooter>
-        </Card>
-        <Card className="@container/card bg-gradient-to-t from-primary/5 to-card shadow-xs">
-          <CardHeader>
-            <CardDescription>클릭 · CTR</CardDescription>
-            <CardTitle className="text-2xl font-semibold tabular-nums @[250px]/card:text-3xl">
-              {loading ? "-" : `${compact(totals.clickCount)} · ${percent(totals.ctr)}`}
-            </CardTitle>
-          </CardHeader>
-          <CardFooter className="text-sm text-muted-foreground">광고 반응</CardFooter>
-        </Card>
-      </div>
-
-      <Card id="naver-adpost-revenue">
-        <CardHeader className="gap-3 sm:flex-row sm:items-start sm:justify-between">
-          <div>
-            <CardTitle className="flex items-center gap-2">
-              <CircleDollarSignIcon className="size-5" />
-              네이버 애드포스트 수익
-            </CardTitle>
-            <CardDescription>
-              {adpost.ok === false
-                ? adpost.error
-                : `${adpost.account?.nickName || adpost.account?.naverId || "네이버"} · 최근 갱신 ${formatDate(adpost.fetchedAt)}`}
-            </CardDescription>
-          </div>
-          <div className="flex gap-2">
-            <Button variant="outline" size="sm" asChild>
-              <a href="https://adpost.naver.com/report/revenue" target="_blank" rel="noreferrer">
-                <ExternalLinkIcon data-icon="inline-start" />
-                애드포스트 열기
-              </a>
-            </Button>
-            <Button variant="outline" size="sm" disabled={busy || loading} onClick={onReload}>
-              {busy ? <Loader2Icon data-icon="inline-start" className="animate-spin" /> : <RefreshCcwIcon data-icon="inline-start" />}
-              새로고침
-            </Button>
-          </div>
-        </CardHeader>
-        <CardContent className="grid gap-4">
-          <div className="grid gap-3 rounded-lg border p-3">
-            <div className="flex flex-wrap gap-2">
-              <Button size="sm" variant={range.preset === "today" ? "default" : "outline"} disabled={busy || loading} onClick={() => onPreset("today")}>오늘</Button>
-              <Button size="sm" variant={range.preset === "7d" ? "default" : "outline"} disabled={busy || loading} onClick={() => onPreset("7d")}>최근 7일</Button>
-              <Button size="sm" variant={range.preset === "30d" ? "default" : "outline"} disabled={busy || loading} onClick={() => onPreset("30d")}>최근 30일</Button>
-              <Button size="sm" variant={range.preset === "month" ? "default" : "outline"} disabled={busy || loading} onClick={() => onPreset("month")}>이번 달</Button>
-            </div>
-            <div className="grid gap-2 sm:grid-cols-[minmax(0,180px)_minmax(0,180px)_auto]">
-              <Input type="date" max={range.endDate || today} value={range.startDate} onChange={(event) => onRangeChange({ ...range, startDate: event.target.value, preset: "custom" })} />
-              <Input type="date" min={range.startDate} max={today} value={range.endDate} onChange={(event) => onRangeChange({ ...range, endDate: event.target.value, preset: "custom" })} />
-              <Button variant="outline" disabled={busy || loading} onClick={onReload}>적용</Button>
-            </div>
-          </div>
-
-          <div className="overflow-hidden rounded-lg border">
-            <div className="grid grid-cols-[1fr_88px_72px_72px_92px] gap-2 bg-muted px-3 py-2 text-xs font-medium text-muted-foreground">
-              <span>일자</span>
-              <span className="text-right">노출</span>
-              <span className="text-right">클릭</span>
-              <span className="text-right">CTR</span>
-              <span className="text-right">수익</span>
-            </div>
-            {rows.length ? rows.map((row) => (
-              <div key={row.date} className="grid grid-cols-[1fr_88px_72px_72px_92px] gap-2 border-t px-3 py-2 text-sm">
-                <span className="tabular-nums">{formatCoupangDate(row.date)}</span>
-                <span className="text-right tabular-nums">{compact(row.impressionCount)}</span>
-                <span className="text-right tabular-nums">{compact(row.clickCount)}</span>
-                <span className="text-right tabular-nums">{percent(row.ctr)}</span>
-                <span className="text-right font-medium tabular-nums">{won(row.revenueAmount)}</span>
-              </div>
-            )) : (
-              <div className="border-t px-3 py-4 text-sm text-muted-foreground">선택 기간의 수익 데이터가 없습니다.</div>
-            )}
-          </div>
-        </CardContent>
-      </Card>
-    </div>
-  );
 }
 
 function OwnPostReplyControl({
@@ -687,9 +152,9 @@ function OwnPostReplyControl({
           }}
         >
           <div className="grid gap-2">
-            <Label htmlFor="own-post-reply-url">@terafabXai 게시물 URL</Label>
+            <Label htmlFor="own-post-reply-url">@{getOwnPostHandle()} 게시물 URL</Label>
             <p id="own-post-reply-hint" className="text-sm text-muted-foreground">
-              예: https://x.com/terafabXai/status/1234567890
+              예: https://x.com/{getOwnPostHandle()}/status/1234567890
             </p>
             <Input
               id="own-post-reply-url"
@@ -699,7 +164,7 @@ function OwnPostReplyControl({
                 const normalized = normalizeOwnPostUrl(value);
                 if (normalized) onChange(normalized);
               }}
-              placeholder="https://x.com/terafabXai/status/..."
+              placeholder={`https://x.com/${getOwnPostHandle()}/status/...`}
               aria-describedby={`own-post-reply-hint${error ? " own-post-reply-error" : ""}`}
               aria-invalid={Boolean(error)}
               autoComplete="url"
@@ -822,6 +287,69 @@ function OwnPostReplyControl({
     </Card>
   );
 }
+
+function profileInitial(handle) {
+  return String(handle || "?").replace(/^@/, "").slice(0, 1).toUpperCase() || "?";
+}
+
+function profileAvatarUrl(profile, targetUrl) {
+  const saved = String(profile?.avatarUrl || "").trim();
+  if (saved) return saved;
+  return targetUrl ? `/api/terafabx/avatar?url=${encodeURIComponent(targetUrl)}` : "";
+}
+
+function ProfileAvatar({ profile, targetUrl }) {
+  const src = profileAvatarUrl(profile, targetUrl);
+  const href = profile?.profileUrl || targetUrl || "#";
+  const hasHref = Boolean(profile?.profileUrl || targetUrl);
+  return (
+    <a
+      href={href}
+      target={hasHref ? "_blank" : undefined}
+      rel={hasHref ? "noreferrer" : undefined}
+      className="relative mt-1 flex size-11 shrink-0 items-center justify-center overflow-hidden rounded-full border bg-muted text-sm font-semibold text-muted-foreground"
+      aria-label={profile?.handle ? `@${profile.handle} 프로필` : "프로필"}
+    >
+      <span className="absolute inset-0 grid place-items-center">{profileInitial(profile?.handle)}</span>
+      {src ? (
+        <img
+          src={src}
+          alt=""
+          className="relative size-full object-cover"
+          loading="lazy"
+          referrerPolicy="no-referrer"
+          onError={(event) => {
+            event.currentTarget.style.display = "none";
+          }}
+        />
+      ) : null}
+    </a>
+  );
+}
+
+function GrokContextBlock({ context }) {
+  const summary = String(context?.summary || context?.contextSummary || "").trim();
+  const keyPoints = Array.isArray(context?.keyPoints)
+    ? context.keyPoints.map((item) => String(item || "").trim()).filter(Boolean)
+    : [];
+  if (!summary && !keyPoints.length) return null;
+  return (
+    <div className="grid gap-1">
+      <div className="text-xs font-medium text-muted-foreground">Grok 문맥 분석</div>
+      {summary ? <p className="text-muted-foreground">{summary}</p> : null}
+      {keyPoints.length ? (
+        <div className="flex flex-wrap gap-1">
+          {keyPoints.map((point, index) => (
+            <Badge key={`${point}-${index}`} variant="outline" className="max-w-full whitespace-normal text-left font-normal">
+              {point}
+            </Badge>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 
 function AutomationTimelineView({
   comments,
@@ -1177,13 +705,15 @@ function AutomationTimelineView({
 }
 
 function Dashboard() {
-  const initialView = location.pathname.startsWith("/inssider-pending")
-    ? "inssider-pending"
-    : new URLSearchParams(location.search).get("view") || "discovered";
+  const removedViews = new Set(["inssider-pending", "coupang-performance", "naver-adpost"]);
+  const requestedView = new URLSearchParams(location.search).get("view") || "discovered";
+  const initialView = removedViews.has(requestedView) ? "discovered" : requestedView;
   const initialGroup = new URLSearchParams(location.search).get("group") || "";
   const [view, setView] = useState(initialView);
   const [group, setGroup] = useState(initialGroup);
   const [data, setData] = useState(null);
+  // Own-post URL validation follows the account this server operates.
+  setOwnPostHandle(data?.terafabx?.xHandle);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState("");
   const [autoScheduleSubmitting, setAutoScheduleSubmitting] = useState([]);
@@ -1194,8 +724,6 @@ function Dashboard() {
   const [ownPostReplyUrl, setOwnPostReplyUrl] = useState("");
   const [ownPostReplyResult, setOwnPostReplyResult] = useState(null);
   const [ownPostReplyError, setOwnPostReplyError] = useState("");
-  const [coupangRange, setCoupangRange] = useState(defaultCoupangRange);
-  const [adpostRange, setAdpostRange] = useState(defaultCoupangRange);
   const [autoRefresh, setAutoRefresh] = useState(localStorage.getItem("threadDashboard.autoRefreshEnabled") !== "false");
   const [error, setError] = useState("");
   const [automationDate, setAutomationDate] = useState(() => formatKstDateKey());
@@ -1213,12 +741,8 @@ function Dashboard() {
 
   async function load(nextView = view, options = {}) {
     setError("");
-    const result = nextView === "inssider-pending"
-        ? await api("/api/inssider/pending")
-        : nextView === "coupang-performance"
-          ? { ok: true, coupang: await api(`/api/coupang/performance?startDate=${compactCoupangDate(coupangRange.startDate)}&endDate=${compactCoupangDate(coupangRange.endDate)}`) }
-          : nextView === "naver-adpost"
-            ? { ok: true, adpost: await api(`/api/naver-adpost/revenue?startDate=${compactCoupangDate(adpostRange.startDate)}&endDate=${compactCoupangDate(adpostRange.endDate)}${options.force ? "&refresh=1" : ""}`) }
+    const result = nextView === "service-status"
+            ? await api(`/api/service-status${options.force ? "?refresh=1" : ""}`)
           : nextView === "home-verified"
             ? await api(`/api/discovery/home-verified-dashboard?date=${encodeURIComponent(options.automationDate || automationDate)}`)
           : await api(`/api/discovery/dashboard?view=${encodeURIComponent(nextView)}${nextView === "discovered" && (options.group ?? group) ? `&group=${encodeURIComponent(options.group ?? group)}` : ""}${nextView === "automation" ? `&date=${encodeURIComponent(options.automationDate || automationDate)}` : ""}`);
@@ -1234,25 +758,17 @@ function Dashboard() {
 
   useEffect(() => {
     const url = new URL(location.href);
-    if (view === "inssider-pending") {
-      url.pathname = "/inssider-pending";
-      url.searchParams.delete("view");
-    } else if (view === "coupang-performance" || view === "naver-adpost") {
-      url.pathname = "/discovery";
-      url.searchParams.set("view", view);
-    } else {
-      url.pathname = "/discovery";
-      url.searchParams.set("view", view);
-      if (view === "discovered" && group) url.searchParams.set("group", group);
-      else url.searchParams.delete("group");
-    }
+    url.pathname = "/discovery";
+    url.searchParams.set("view", view);
+    if (view === "discovered" && group) url.searchParams.set("group", group);
+    else url.searchParams.delete("group");
     history.replaceState(null, "", url);
     setLoading(true);
     load(view, { group }).catch((err) => {
       setError(err.message);
       setLoading(false);
     });
-  }, [view, group, automationDate, coupangRange.startDate, coupangRange.endDate, adpostRange.startDate, adpostRange.endDate]);
+  }, [view, group, automationDate]);
 
   useEffect(() => {
     if (!autoRefresh) return undefined;
@@ -1646,30 +1162,6 @@ function Dashboard() {
     }, `검수대기 ${labels[action] || "처리"} 완료`);
   }
 
-  function setCoupangPreset(preset) {
-    const today = kstDateInput();
-    const next = preset === "today"
-      ? { startDate: today, endDate: today, preset }
-      : preset === "7d"
-        ? { startDate: kstDateInput(-6), endDate: today, preset }
-        : preset === "30d"
-          ? { startDate: kstDateInput(-29), endDate: today, preset }
-          : { startDate: `${today.slice(0, 7)}-01`, endDate: today, preset: "month" };
-    setCoupangRange(next);
-  }
-
-  function setAdpostPreset(preset) {
-    const today = kstDateInput();
-    const next = preset === "today"
-      ? { startDate: today, endDate: today, preset }
-      : preset === "7d"
-        ? { startDate: kstDateInput(-6), endDate: today, preset }
-        : preset === "30d"
-          ? { startDate: kstDateInput(-29), endDate: today, preset }
-          : { startDate: `${today.slice(0, 7)}-01`, endDate: today, preset: "month" };
-    setAdpostRange(next);
-  }
-
   const controlsBusy = Boolean(busy);
   const discoveryTable = loading ? (
     <div className="px-4 lg:px-6">
@@ -1805,8 +1297,8 @@ function Dashboard() {
         />
         <SidebarInset>
           <SiteHeader
-            title={view === "inssider-pending" ? "인싸이더 판결중" : view === "automation" ? "자동화 운영" : view === "home-verified" ? "파란체크 자동댓글" : view === "coupang-performance" ? "쿠팡 파트너스 실적" : view === "naver-adpost" ? "네이버 애드포스트 수익" : "Threads 발굴 대시보드"}
-            subtitle={view === "inssider-pending" ? "연애·결혼 / 직장·사회 카테고리의 진행 중인 판결글" : view === "automation" ? "실시간 파이프라인 · 자동댓글 기록 · 병목 상태" : view === "home-verified" ? "개인 파란체크 원글 자동댓글 · 대기 큐 · 게시 타임라인" : view === "coupang-performance" ? "쿠팡 파트너스 월간 실적과 최근 일자별 수수료" : view === "naver-adpost" ? "현재 잔액 · 기간별 수익 · 노출과 클릭 현황" : "좋아요 1000+ · 미디어 포함 · X 수동 검토/예약 워크플로우"}
+            title={view === "service-status" ? "외부 서비스 상태" : view === "automation" ? "자동화 운영" : view === "home-verified" ? "파란체크 자동댓글" : "Threads 발굴 대시보드"}
+            subtitle={view === "service-status" ? "fxtwitter · 댓글 수집 API · Gemini · Claude · Grok · X 호출 상태" : view === "automation" ? "실시간 파이프라인 · 자동댓글 기록 · 병목 상태" : view === "home-verified" ? "개인 파란체크 원글 자동댓글 · 대기 큐 · 게시 타임라인" : "좋아요 1000+ · 미디어 포함 · X 수동 검토/예약 워크플로우"}
             autoRefresh={autoRefresh}
             busy={controlsBusy}
             onRefresh={() => runAction("refresh-data", () => load(view), "새로고침 완료")}
@@ -1818,43 +1310,14 @@ function Dashboard() {
           />
           <div className="flex flex-1 flex-col">
             <div className="@container/main flex flex-1 flex-col gap-4 py-4 md:gap-6 md:py-6">
-              {view === "inssider-pending" ? (
-                <InssiderPending
+              {view === "service-status" ? (
+                <ServiceStatusBoard
                   data={data}
                   loading={loading}
                   error={error}
-                  busy={busy}
-                  onReload={() => runAction("inssider-refresh", () => load("inssider-pending"), "새로고침 완료")}
-                  onSave={(row) => runAction(`inssider-save-${row.id}`, () => api("/api/inssider/save-to-discovery", {
-                    method: "POST",
-                    body: JSON.stringify({ url: row.url }),
-                  }), "발굴 대시보드에 저장됨")}
+                  busy={busy === "service-status-refresh"}
+                  onReload={() => runAction("service-status-refresh", () => load("service-status", { force: true }), "서비스 상태 점검 완료")}
                 />
-              ) : view === "coupang-performance" ? (
-                <div className="px-4 lg:px-6">
-                  <CoupangPerformance
-                    data={data}
-                    loading={loading}
-                    range={coupangRange}
-                    onRangeChange={setCoupangRange}
-                    onPreset={setCoupangPreset}
-                    busy={busy === "coupang-performance-refresh"}
-                    onReload={() => runAction("coupang-performance-refresh", () => load(view), "쿠팡 실적 새로고침 완료")}
-                  />
-                </div>
-              ) : view === "naver-adpost" ? (
-                <div className="px-4 lg:px-6">
-                  <NaverAdpostRevenue
-                    data={data}
-                    loading={loading}
-                    range={adpostRange}
-                    onRangeChange={setAdpostRange}
-                    onPreset={setAdpostPreset}
-                    busy={busy === "naver-adpost-refresh"}
-                    error={error}
-                    onReload={() => runAction("naver-adpost-refresh", () => load(view, { force: true }), "애드포스트 수익 새로고침 완료")}
-                  />
-                </div>
               ) : (
                 <>
               {error ? (

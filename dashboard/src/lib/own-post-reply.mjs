@@ -1,4 +1,15 @@
 const OWN_POST_ACTIONS = new Set(["preview", "batch", "enable", "disable"]);
+// The operated account comes from the server (terafabx.xHandle); default keeps @terafabXai.
+let ownPostHandle = "terafabXai";
+
+export function setOwnPostHandle(handle) {
+  const clean = String(handle || "").trim().replace(/^@/, "");
+  if (/^[A-Za-z0-9_]{1,15}$/.test(clean)) ownPostHandle = clean;
+}
+
+export function getOwnPostHandle() {
+  return ownPostHandle;
+}
 
 export function normalizeOwnPostUrl(value) {
   const text = String(value || "").trim();
@@ -6,8 +17,9 @@ export function normalizeOwnPostUrl(value) {
   try {
     const url = new URL(text);
     if (!["x.com", "www.x.com"].includes(url.hostname.toLowerCase())) return "";
-    const match = url.pathname.match(/^\/terafabxai\/status\/(\d+)(?:\/.*)?$/i);
-    return match ? `https://x.com/terafabXai/status/${match[1]}` : "";
+    const match = url.pathname.match(/^\/([A-Za-z0-9_]{1,15})\/status\/(\d+)(?:\/.*)?$/);
+    if (!match || match[1].toLowerCase() !== ownPostHandle.toLowerCase()) return "";
+    return `https://x.com/${ownPostHandle}/status/${match[2]}`;
   } catch {
     return "";
   }
@@ -20,7 +32,7 @@ export function isValidOwnPostUrl(value) {
 export function buildOwnPostReplyPayload(action, value) {
   if (!OWN_POST_ACTIONS.has(action)) throw new Error("지원하지 않는 대댓글 작업입니다.");
   const postUrl = normalizeOwnPostUrl(value);
-  if (!postUrl) throw new Error("@terafabXai의 올바른 X 게시물 URL을 입력하세요.");
+  if (!postUrl) throw new Error(`@${ownPostHandle}의 올바른 X 게시물 URL을 입력하세요.`);
   const payload = { action, postUrl };
   if (action === "batch") {
     return {
