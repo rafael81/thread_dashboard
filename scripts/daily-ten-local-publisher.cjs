@@ -84,5 +84,5 @@ function recoverIncompleteReplies(dueKey) {
   // so both never hold the 9444 story browser at once.
   try { require("./info-post-scheduled.cjs").main(); } catch (error) { log({ infoPostError: error.message }); }
   // Billboard quotes under our viral posts (user 2026-11-25 "터진글도 광고판으로 사용해"); runs last so it never holds the story browser during a slot.
-  try { require("./billboard-dispatch.cjs").main(); } catch (error) { log({ billboardError: error.message }); }
+  try { await require("./billboard-dispatch.cjs").run(); } catch (error) { log({ billboardError: error.message }); }
 })();

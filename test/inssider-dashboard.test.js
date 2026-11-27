@@ -2002,6 +2002,23 @@ test('blob-only Threads video DOM recovers https mp4 from network and does not p
   assert.equal(stillMissing.videoUrls.length, 0);
 });
 
+test('image-only Threads root does not borrow a reply video from the network log', () => {
+  // 2026-11-27 @bowiekeith374/post/DgL4WFlCE9j: root = 1 image, replies played 7 videos.
+  const photo = 'https://scontent-ssn1-1.cdninstagram.com/v/t51.82787-15/924982685_root_n.jpg?stp=dst-jpg_e35_tt6';
+  const replyVideo = 'https://scontent-ssn1-1.cdninstagram.com/o1/v/t2/f2/m367/reply-video.mp4?_nc_cat=102';
+  const resolved = resolveThreadsExtractedMedia({
+    videoUrls: [], imageUrls: [photo], mediaUrls: [photo], embeddedMedia: [], networkVideoUrls: [replyVideo], blobVideoCount: 0,
+  });
+  assert.equal(resolved.source, 'dom');
+  assert.deepEqual(resolved.mediaUrls, [photo]);
+  assert.deepEqual(resolved.videoUrls, []);
+  // A dropped root poster is still evidence of a root video.
+  const hinted = resolveThreadsExtractedMedia({
+    videoUrls: [], imageUrls: [], mediaUrls: [], embeddedMedia: [], networkVideoUrls: [replyVideo], blobVideoCount: 0, rootVideoHint: true,
+  });
+  assert.equal(hinted.source, 'network');
+});
+
 test('Threads text-only post does not borrow a related reply image', () => {
   const replyImage = {
     kind: 'image', src: 'https://cdninstagram.com/reply.jpg', top: 919, left: 0,

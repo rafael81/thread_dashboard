@@ -373,6 +373,11 @@ const TERAFABX_HOME_VERIFIED_DISCOVER_SOURCE = String(
 ).trim();
 const TERAFABX_OWN_POST_REPLY_X_IDLE_TTL_MS = Math.max(60_000, Number(process.env.TERAFABX_OWN_POST_REPLY_X_IDLE_TTL_MS || 5 * 60 * 1000));
 const TERAFABX_OWN_POST_REPLY_X_BACKOFF_MS = Math.max(60_000, Number(process.env.TERAFABX_OWN_POST_REPLY_X_BACKOFF_MS || 10 * 60 * 1000));
+// 2026-11-26 (user "앞에 실패가 뒤에 댓글작성을 방해하지마"): an item-specific write failure defers only
+// that reply (10m, 20m, 40m … capped at 2h) and is dropped after this many failures; the global writer
+// backoff is kept only for account-wide X errors (rate limit, account verify, X page unavailable).
+const TERAFABX_OWN_POST_REPLY_ITEM_MAX_FAILURES = Math.max(1, Number(process.env.TERAFABX_OWN_POST_REPLY_ITEM_MAX_FAILURES || 6));
+const TERAFABX_OWN_POST_REPLY_ITEM_BACKOFF_MAX_MS = 2 * 60 * 60 * 1000;
 const TERAFABX_OWN_POST_REPLY_TARGET_DOM_MAX_RETRIES = Math.max(0, Number(process.env.TERAFABX_OWN_POST_REPLY_TARGET_DOM_MAX_RETRIES || 3));
 const TERAFABX_OWN_POST_REPLY_TARGET_DOM_RETRY_MS = Math.max(5_000, Number(process.env.TERAFABX_OWN_POST_REPLY_TARGET_DOM_RETRY_MS || 30_000));
 const TERAFABX_OWN_POST_SCAN_X_PORT = Number(process.env.TERAFABX_OWN_POST_SCAN_X_PORT || 9284);
@@ -1431,6 +1436,7 @@ function resolveThreadsExtractedMedia({
   embeddedMedia = [],
   networkVideoUrls = [],
   blobVideoCount = 0,
+  rootVideoHint = false,
   maxMedia = MAX_MEDIA,
 } = {}) {
   const embedded = (Array.isArray(embeddedMedia) ? embeddedMedia : []).filter((item) => item && item.kind);
@@ -1452,7 +1458,11 @@ function resolveThreadsExtractedMedia({
       mediaUrls: [...new Set(embedded.map((item) => item.src).filter(Boolean))].slice(0, maxMedia),
     };
   }
-  if (networkVideos.length > videoUrls.length) {
+  // 2026-11-27 (@bowiekeith374/post/DgL4WFlCE9j): an image-only root picked up a reply's video because the page
+  // network log holds every video played on the page, replies included. Use network videos only when the root
+  // itself shows a video (blob <video>, embedded JSON video, or a dropped video poster in the root media band).
+  const rootHasVideo = blobCount > 0 || embeddedExpectedVideos > 0 || Boolean(rootVideoHint);
+  if (rootHasVideo && networkVideos.length > videoUrls.length) {
     // Keep the full DASH candidate set (video + audio tracks). Snapshot materialization
     // probes and muxes them; do not drop audio just because blobVideoCount is 1.
     const recoveredVideos = networkVideos.slice(0, Math.max(blobCount || 1, 1));
@@ -8557,7 +8567,10 @@ function isTerafabxOwnPostSpamReply(tweet = {}) {
 
 function isTerafabxSkippableOwnPostReplyTargetError(error) {
   const message = String(error?.message || error || "");
-  return /target_article_not_found|tweet_not_found|status_not_found|article_not_found|삭제|존재하지 않|찾을 수 없/i.test(message);
+  // 2026-11-26 (user "고쳐", ported from @xibiovomwv): a deleted reply target makes the status lookup
+  // return `HTTP 404: {..."code":404}` / NOT_FOUND. Treat it as gone so it is dropped instead of
+  // putting the whole writer into a 10-minute backoff loop.
+  return /target_article_not_found|tweet_not_found|status_not_found|article_not_found|\bHTTP 404\b|"code"\s*:\s*404\b|\bNOT_FOUND\b|삭제|존재하지 않|찾을 수 없/i.test(message);
 }
 
 function normalizeXStatusUrl(value) {
@@ -13249,12 +13262,36 @@ async function postTerafabxOwnPostReplyWriteRecord(record, { onProgress = null }
         reason: "target_dom_missing_retry",
       });
     }
-    const retryAt = new Date(Date.now() + TERAFABX_OWN_POST_REPLY_X_BACKOFF_MS).toISOString();
-    saveTerafabxState({
-      ownPostReplyXWriteBackoffUntil: retryAt,
-      ownPostReplyXWriteBackoffError: error.message,
-    });
-    return deferTerafabxOwnPostReplyWrite(latest, {
+    if (isTerafabxXAccessCircuitBreakerError(error)) {
+      const retryAt = new Date(Date.now() + TERAFABX_OWN_POST_REPLY_X_BACKOFF_MS).toISOString();
+      saveTerafabxState({
+        ownPostReplyXWriteBackoffUntil: retryAt,
+        ownPostReplyXWriteBackoffError: error.message,
+      });
+      return deferTerafabxOwnPostReplyWrite(latest, {
+        retryAt,
+        error: error.message,
+        reason: isTerafabxXRateLimitError(error) ? "x_rate_limit" : "x_access_error",
+      });
+    }
+    const writeFailures = Math.max(0, Number(latest.writeFailures || 0)) + 1;
+    if (writeFailures >= TERAFABX_OWN_POST_REPLY_ITEM_MAX_FAILURES) {
+      removeTerafabxOwnPostReplyWrite(latest.id);
+      logEvent("terafabx_own_post_reply_write_queue_item_dropped", {
+        id: latest.id,
+        rootUrl: latest.rootUrl,
+        targetUrl,
+        writeFailures,
+        error: error.message,
+        durableQueueDepth: loadTerafabxOwnPostReplyWriteQueue().length,
+      });
+      return { status: "item_failed_dropped", error, record: latest };
+    }
+    const retryAt = new Date(Date.now() + Math.min(
+      TERAFABX_OWN_POST_REPLY_ITEM_BACKOFF_MAX_MS,
+      TERAFABX_OWN_POST_REPLY_X_BACKOFF_MS * 2 ** (writeFailures - 1),
+    )).toISOString();
+    return deferTerafabxOwnPostReplyWrite({ ...latest, writeFailures }, {
       retryAt,
       error: error.message,
       reason: isTerafabxXRateLimitError(error)
@@ -18226,6 +18263,7 @@ async function extractThreadPost(sourceUrl, options = {}) {
       embeddedMedia: data.embeddedMedia,
       networkVideoUrls,
       blobVideoCount,
+      rootVideoHint: droppedPosterCount > 0,
     });
     const { videoUrls, imageUrls, mediaUrls } = resolvedMedia;
     const networkMediaUrls = unique([
