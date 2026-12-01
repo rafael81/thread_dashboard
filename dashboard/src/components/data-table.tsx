@@ -394,6 +394,14 @@ function MediaPreview({
   )
 }
 
+function isThreadsUrl(url?: string | null) {
+  return /^https?:\/\/(www\.)?threads\.(net|com)\//i.test(String(url || ""))
+}
+
+function postedXUrl(row: DashboardRow) {
+  return row.status === "posted" && row.xPostUrl ? row.xPostUrl : ""
+}
+
 function ListMediaPreview({ row, onOpenStory }: { row: DashboardRow; onOpenStory?: () => void }) {
   const [open, setOpen] = React.useState(false)
   const hasMedia = Boolean(row.mediaPreviewUrl)
@@ -636,10 +644,6 @@ function ThreadSheet({
                   원문 열기
                 </a>
               </Button>
-              <Button variant="outline" onClick={() => onRefetch(row)} disabled={Boolean(busy)}>
-                <RefreshCcwIcon data-icon="inline-start" />
-                재수집
-              </Button>
               {isScheduled ? (
                 <Button variant="destructive" onClick={() => onCancelSchedule(row)} disabled={Boolean(busy)}>
                   <CalendarX2Icon data-icon="inline-start" />
@@ -662,9 +666,6 @@ function ThreadSheet({
               <Button onClick={() => onPost(row, draftText)} disabled={disabled}>
                 <SendIcon data-icon="inline-start" />
                 게시
-              </Button>
-              <Button variant="outline" onClick={() => onDraft(row, draftText)} disabled={disabled}>
-                초안 저장
               </Button>
               <Button variant="outline" onClick={() => onSchedule(row, draftText, draftSchedule)} disabled={disabled}>
                 <Clock3Icon data-icon="inline-start" />
@@ -758,14 +759,30 @@ export function DataTable(props: DataTableProps) {
       {
         id: "media",
         header: "미디어",
-        cell: ({ row }) => <ListMediaPreview row={row.original} onOpenStory={() => setOpenRowUrl(row.original.canonicalUrl)} />,
+        cell: ({ row }) => postedXUrl(row.original) ? (
+          <a href={postedXUrl(row.original)} target="_blank" rel="noreferrer" className="block rounded-md focus-visible:ring-2 focus-visible:ring-ring" aria-label="X 게시글 열기">
+            <MediaPreview row={row.original} />
+          </a>
+        ) : <ListMediaPreview row={row.original} onOpenStory={() => setOpenRowUrl(row.original.canonicalUrl)} />,
         enableSorting: false,
         enableHiding: false,
       },
       {
         accessorKey: "textPreview",
         header: "게시글",
-        cell: ({ row }) => (
+        cell: ({ row }) => postedXUrl(row.original) ? (
+          <Button variant="link" className="h-auto min-w-0 px-0 text-left text-foreground" asChild>
+            <a href={postedXUrl(row.original)} target="_blank" rel="noreferrer" title="X 게시글 열기">
+              <span className="max-w-[34rem] whitespace-normal">
+                {row.original.story ? <span className="mb-1 block"><StoryLabels story={row.original.story} /></span> : null}
+                <span className="line-clamp-2">
+                {props.titleEdits[row.original.canonicalUrl] || row.original.textPreview || "(본문 없음)"}
+                </span>
+                {row.original.story?.body ? <span className="mt-1 line-clamp-2 text-xs font-normal text-muted-foreground">{row.original.story.body}</span> : null}
+              </span>
+            </a>
+          </Button>
+        ) : (
           <Button
             variant="link"
             className="h-auto min-w-0 px-0 text-left text-foreground"
@@ -878,7 +895,19 @@ export function DataTable(props: DataTableProps) {
       {
         id: "actions",
         cell: ({ row }) => {
-          if (row.original.story) return <Button variant="outline" size="sm" onClick={() => setOpenRowUrl(row.original.canonicalUrl)}>{row.original.mediaCount ? "이미지·글 보기" : "글·답글 보기"}</Button>
+          if (row.original.story) return (
+            <div className="flex items-center justify-end gap-2">
+              {postedXUrl(row.original) ? (
+                <Button variant="outline" size="sm" asChild>
+                  <a href={postedXUrl(row.original)} target="_blank" rel="noreferrer">
+                    <ExternalLinkIcon data-icon="inline-start" />
+                    X 게시글
+                  </a>
+                </Button>
+              ) : null}
+              <Button variant="outline" size="sm" onClick={() => setOpenRowUrl(row.original.canonicalUrl)}>{row.original.mediaCount ? "이미지·글 보기" : "글·답글 보기"}</Button>
+            </div>
+          )
           const isPosted = row.original.status === "posted"
           const isScheduled = row.original.status === "scheduled" && Boolean(row.original.scheduledPostAt)
           const autoSchedulePending = props.autoScheduleSubmitting.includes(row.original.canonicalUrl)
@@ -896,12 +925,14 @@ export function DataTable(props: DataTableProps) {
                       </a>
                     </Button>
                   ) : null}
-                  <Button variant="outline" size="sm" asChild>
-                    <a href={row.original.canonicalUrl} target="_blank" rel="noreferrer">
-                      <ExternalLinkIcon data-icon="inline-start" />
-                      Threads 원문
-                    </a>
-                  </Button>
+                  {isThreadsUrl(row.original.canonicalUrl) ? (
+                    <Button variant="outline" size="sm" asChild>
+                      <a href={row.original.canonicalUrl} target="_blank" rel="noreferrer">
+                        <ExternalLinkIcon data-icon="inline-start" />
+                        Threads 원문
+                      </a>
+                    </Button>
+                  ) : null}
                 </>
               ) : null}
               {isScheduled ? (
@@ -951,14 +982,13 @@ export function DataTable(props: DataTableProps) {
                     <DropdownMenuItem onClick={() => props.onSaveTitle(row.original)} disabled={Boolean(busy)}>
                       제목 저장
                     </DropdownMenuItem>
-                    <DropdownMenuItem asChild>
-                      <a href={row.original.canonicalUrl} target="_blank" rel="noreferrer">
-                        원문 열기
-                      </a>
-                    </DropdownMenuItem>
-                    <DropdownMenuItem onClick={() => props.onRefetch(row.original)} disabled={Boolean(busy)}>
-                      재수집
-                    </DropdownMenuItem>
+                    {/^https?:\/\//i.test(row.original.canonicalUrl) ? (
+                      <DropdownMenuItem asChild>
+                        <a href={row.original.canonicalUrl} target="_blank" rel="noreferrer">
+                          원문 열기
+                        </a>
+                      </DropdownMenuItem>
+                    ) : null}
                     {row.original.status === "scheduled" && row.original.scheduledPostAt ? (
                       <DropdownMenuItem
                         className="text-destructive focus:text-destructive"
@@ -981,9 +1011,6 @@ export function DataTable(props: DataTableProps) {
                   <DropdownMenuGroup>
                     <DropdownMenuItem onClick={() => props.onPost(row.original)} disabled={!row.original.canPost || Boolean(busy)}>
                       게시
-                    </DropdownMenuItem>
-                    <DropdownMenuItem onClick={() => props.onDraft(row.original)} disabled={!row.original.canPost || Boolean(busy)}>
-                      초안 저장
                     </DropdownMenuItem>
                   </DropdownMenuGroup>
                 </DropdownMenuContent>
@@ -1047,35 +1074,6 @@ export function DataTable(props: DataTableProps) {
           </> : null}
           {view === "discovered" ? (
             <>
-              {(["A", "B", "C"] as const).map((item) => (
-                <Button
-                  key={item}
-                  variant={group === item ? "default" : "outline"}
-                  size="sm"
-                  onClick={() => props.onGroupChange?.(group === item ? "" : item)}
-                >
-                  {item === "A" ? "A 추천" : item === "B" ? "B 검토" : "C 보류"}
-                  <Badge variant="secondary">{compact(groupCounts[item] || 0)}</Badge>
-                </Button>
-              ))}
-              {group === "A" || group === "B" ? (
-                <Button
-                  variant="default"
-                  size="sm"
-                  disabled={!approvalEnabled || rows.filter((row) => row.status === "review").length === 0 || Boolean(busy)}
-                  onClick={() => props.onApproveGroup?.(group, rows.filter((row) => row.status === "review"))}
-                >
-                  이 그룹 승인 ({rows.filter((row) => row.status === "review").length})
-                </Button>
-              ) : null}
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={table.getSelectedRowModel().rows.every((row) => row.original.status !== "approved") || Boolean(busy)}
-                onClick={() => props.onUnapprove?.(table.getSelectedRowModel().rows.map((row) => row.original).filter((row) => row.status === "approved"))}
-              >
-                승인 취소
-              </Button>
               <Button
                 variant="default"
                 size="sm"

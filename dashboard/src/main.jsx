@@ -25,6 +25,7 @@ import { HomeVerifiedBoard } from "@/components/home-verified-board";
 import { ServiceStatusBoard } from "@/components/service-status-board";
 import { ChartAreaInteractive } from "@/components/chart-area-interactive";
 import { DataTable } from "@/components/data-table";
+import { PerformanceBoard } from "@/components/performance-board";
 import { SiteHeader } from "@/components/site-header";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -292,14 +293,7 @@ function profileInitial(handle) {
   return String(handle || "?").replace(/^@/, "").slice(0, 1).toUpperCase() || "?";
 }
 
-function profileAvatarUrl(profile, targetUrl) {
-  const saved = String(profile?.avatarUrl || "").trim();
-  if (saved) return saved;
-  return targetUrl ? `/api/terafabx/avatar?url=${encodeURIComponent(targetUrl)}` : "";
-}
-
 function ProfileAvatar({ profile, targetUrl }) {
-  const src = profileAvatarUrl(profile, targetUrl);
   const href = profile?.profileUrl || targetUrl || "#";
   const hasHref = Boolean(profile?.profileUrl || targetUrl);
   return (
@@ -311,18 +305,6 @@ function ProfileAvatar({ profile, targetUrl }) {
       aria-label={profile?.handle ? `@${profile.handle} 프로필` : "프로필"}
     >
       <span className="absolute inset-0 grid place-items-center">{profileInitial(profile?.handle)}</span>
-      {src ? (
-        <img
-          src={src}
-          alt=""
-          className="relative size-full object-cover"
-          loading="lazy"
-          referrerPolicy="no-referrer"
-          onError={(event) => {
-            event.currentTarget.style.display = "none";
-          }}
-        />
-      ) : null}
     </a>
   );
 }
@@ -459,185 +441,6 @@ function AutomationTimelineView({
             error={ownPostReplyError}
             status={ownPostReplyStatus}
           />
-
-          <Card id="own-post-heart">
-            <CardHeader>
-              <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
-                <div>
-                  <CardTitle>내 글 댓글 자동하트</CardTitle>
-                  <CardDescription>오늘 작성한 내 원글에 달린 다른 사람의 직접 댓글만 하트 처리합니다.</CardDescription>
-                </div>
-                <Badge variant={ownPostHeart?.lastStatus === "error" || ownPostHeart?.lastStatus === "backoff" ? "destructive" : ownPostHeart?.enabled ? "secondary" : "outline"}>
-                  {ownPostHeart?.cancelling ? "중단 중" : ownPostHeart?.busy ? "실행 중" : ownPostHeart?.enabled ? "ON" : "OFF"}
-                </Badge>
-              </div>
-            </CardHeader>
-            <CardContent className="grid gap-4">
-              <div className="flex flex-wrap gap-2">
-                <Button
-                  type="button"
-                  disabled={actionBusy || ownPostHeart?.busy || ownPostHeart?.xBackoff?.active}
-                  onClick={() => onOwnPostHeartAction("run")}
-                >
-                  {ownPostHeart?.busy ? <Loader2Icon data-icon="inline-start" className="animate-spin" /> : <HeartIcon data-icon="inline-start" />}
-                  지금 1회
-                </Button>
-                <Button
-                  type="button"
-                  variant={ownPostHeart?.enabled ? "destructive" : "outline"}
-                  disabled={actionBusy && !ownPostHeart?.busy}
-                  onClick={() => onOwnPostHeartAction(ownPostHeart?.enabled || ownPostHeart?.busy ? "disable" : "enable")}
-                >
-                  {ownPostHeart?.enabled || ownPostHeart?.busy ? "자동하트 OFF·즉시 중단" : "10분 자동하트 ON"}
-                </Button>
-              </div>
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
-                {[
-                  ["내 원글", ownPostHeart?.summary?.rootPostCount],
-                  ["대상 댓글", ownPostHeart?.summary?.targetCount],
-                  ["신규 하트", ownPostHeart?.summary?.likedCount],
-                  ["이미 하트", ownPostHeart?.summary?.alreadyLikedCount],
-                  ["실패", ownPostHeart?.summary?.failedCount],
-                ].map(([label, value]) => (
-                  <div key={label} className="rounded-lg border p-3">
-                    <div className="text-xs text-muted-foreground">{label}</div>
-                    <div className="text-xl font-semibold tabular-nums">{compact(value)}</div>
-                  </div>
-                ))}
-              </div>
-              <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
-                <span>최근 실행 {formatDate(ownPostHeart?.lastRunAt)}</span>
-                <span>다음 실행 {ownPostHeart?.enabled ? formatDate(ownPostHeart?.nextRunAt) : "-"}</span>
-                <span>X 전용 포트 9240</span>
-                <span>내 계정 작성 댓글 제외</span>
-              </div>
-              {ownPostHeart?.xBackoff?.active ? (
-                <Alert variant="destructive">
-                  <AlertTitle>X 접근 일시 중단</AlertTitle>
-                  <AlertDescription>
-                    {ownPostHeart.xBackoff.error || "X 사용량 제한 또는 빈 로딩 화면 감지"} · 재개 예정 {formatDate(ownPostHeart.xBackoff.retryAt)}
-                  </AlertDescription>
-                </Alert>
-              ) : ownPostHeart?.lastError ? (
-                <Alert variant="destructive">
-                  <AlertTitle>최근 자동하트 오류</AlertTitle>
-                  <AlertDescription>{ownPostHeart.lastError}</AlertDescription>
-                </Alert>
-              ) : null}
-            </CardContent>
-          </Card>
-
-          <div className="rounded-lg border">
-            <div className="flex flex-col gap-2 border-b p-4 sm:flex-row sm:items-center sm:justify-between">
-              <div className="grid gap-1">
-                <div className="font-medium">작성된 댓글 검수 큐</div>
-                <div className="text-sm text-muted-foreground">
-                  인증 팔로워 최신글 기준 · 5분마다 최대 5개 · 동시 5개 · {automationDate === "all" ? "전체 날짜" : automationDate} · 검수대기 {compact(metrics.pendingReviewCount)}개
-                  {timelinePage?.truncated ? ` · 최근 ${compact(reviewComments.length)}개 표시` : ""}
-                </div>
-              </div>
-              <div className="flex flex-wrap gap-2">
-                <Badge variant="secondary">목표 288개</Badge>
-                <Badge variant="outline">게시 전용 큐</Badge>
-                <Badge variant="outline">Gemini 검수</Badge>
-              </div>
-            </div>
-            {reviewComments.length ? (
-              <div className="max-h-[620px] divide-y overflow-auto">
-                {reviewComments.map((item) => {
-                  const itemKey = item.id || item.targetUrl || item.targetId || "";
-                  const posting = actionBusyKey === `terafabx-review-post-${itemKey}`;
-                  const completing = actionBusyKey === `terafabx-review-complete-${itemKey}`;
-                  const deleting = actionBusyKey === `terafabx-review-delete-${itemKey}`;
-                  return (
-                  <article key={item.id || `${item.at}-${item.targetUrl}`} className="grid grid-cols-[44px_minmax(0,1fr)] gap-3 p-4">
-                    <ProfileAvatar profile={item.follower} targetUrl={item.targetUrl} />
-                    <div className="grid min-w-0 gap-3">
-                      <div className="flex flex-col gap-2 xl:flex-row xl:items-start xl:justify-between">
-                        <div className="flex min-w-0 flex-wrap items-center gap-2">
-                          <Badge variant={item.posted ? "secondary" : "outline"}>{item.posted ? "게시됨" : "검수대기"}</Badge>
-                          <Badge variant="outline">독립 심사 {compact(item.geminiReview?.finalJudge?.score ?? item.geminiReview?.score)}점</Badge>
-                          {item.geminiReview?.decision ? <Badge variant="outline">{item.geminiReview.decision}</Badge> : null}
-                          <span className="text-sm font-medium tabular-nums">{formatDate(item.at)}</span>
-                          {item.follower?.handle ? (
-                            <span className="text-sm text-muted-foreground">@{item.follower.handle}</span>
-                          ) : null}
-                        </div>
-                        <div className="flex flex-wrap gap-2">
-                          <Button
-                            variant="default"
-                            size="sm"
-                            disabled={actionBusy}
-                            onClick={() => onReviewAction?.(item, "post")}
-                          >
-                            {posting ? "헤드리스 게시 중" : "게시"}
-                          </Button>
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            disabled={actionBusy}
-                            onClick={() => onReviewAction?.(item, "complete")}
-                          >
-                            {completing ? "완료 처리 중" : "완료"}
-                          </Button>
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            disabled={actionBusy}
-                            onClick={() => onReviewAction?.(item, "delete")}
-                          >
-                            {deleting ? "삭제 중" : "삭제"}
-                          </Button>
-                          {item.follower?.profileUrl ? (
-                            <Button variant="ghost" size="sm" asChild>
-                              <a href={item.follower.profileUrl} target="_blank" rel="noreferrer">
-                                프로필
-                                <ExternalLinkIcon data-icon="inline-end" />
-                              </a>
-                            </Button>
-                          ) : null}
-                          {item.targetUrl ? (
-                            <Button variant="ghost" size="sm" asChild>
-                              <a href={item.targetUrl} target="_blank" rel="noreferrer">
-                                원문
-                                <ExternalLinkIcon data-icon="inline-end" />
-                              </a>
-                            </Button>
-                          ) : null}
-                        </div>
-                      </div>
-                      <p className="text-base font-medium leading-relaxed">{item.comment || "댓글 내용 없음"}</p>
-                      {(item.targetText || item.grokContext || item.grokComment) ? (
-                        <div className="grid gap-2 rounded-md border bg-muted/20 p-3 text-sm">
-                          {item.targetText ? (
-                            <div className="grid gap-1">
-                              <div className="text-xs font-medium text-muted-foreground">X 추출 문맥</div>
-                              <p className="line-clamp-3 text-muted-foreground">{item.targetText}</p>
-                            </div>
-                          ) : null}
-                          <GrokContextBlock context={item.grokContext} />
-                          {item.grokComment ? (
-                            <div className="grid gap-1">
-                              <div className="text-xs font-medium text-muted-foreground">Gemini 후보</div>
-                              <p className="text-muted-foreground">{item.grokComment}</p>
-                            </div>
-                          ) : null}
-                        </div>
-                      ) : null}
-                      {item.geminiReview?.reason ? (
-                        <p className="text-xs text-muted-foreground">검수 사유: {item.geminiReview.reason}</p>
-                      ) : null}
-                    </div>
-                  </article>
-                  );
-                })}
-              </div>
-            ) : (
-              <div className="p-6 text-sm text-muted-foreground">
-                선택한 날짜의 작성된 댓글이 없습니다.
-              </div>
-            )}
-          </div>
 
           <div className="rounded-lg border">
             <div className="border-b p-4">
@@ -1297,8 +1100,8 @@ function Dashboard() {
         />
         <SidebarInset>
           <SiteHeader
-            title={view === "service-status" ? "외부 서비스 상태" : view === "automation" ? "자동화 운영" : view === "home-verified" ? "파란체크 자동댓글" : "Threads 발굴 대시보드"}
-            subtitle={view === "service-status" ? "fxtwitter · 댓글 수집 API · Gemini · Claude · Grok · X 호출 상태" : view === "automation" ? "실시간 파이프라인 · 자동댓글 기록 · 병목 상태" : view === "home-verified" ? "개인 파란체크 원글 자동댓글 · 대기 큐 · 게시 타임라인" : "좋아요 1000+ · 미디어 포함 · X 수동 검토/예약 워크플로우"}
+            title={view === "performance" ? "성과" : view === "service-status" ? "외부 서비스 상태" : view === "automation" ? "자동화 운영" : view === "home-verified" ? "파란체크 자동댓글" : ["discovered", "scheduled", "posted"].includes(view) ? "편성" : "Threads 발굴 대시보드"}
+            subtitle={view === "performance" ? "내 글 조회·반응 · 팔로워 추이 · 시리즈별 성과" : ["discovered", "scheduled", "posted"].includes(view) ? "편성 · 발굴됨 / 게시예정 / 게시됨" : view === "service-status" ? "fxtwitter · 댓글 수집 API · Gemini · Claude · Grok · X 호출 상태" : view === "automation" ? "실시간 파이프라인 · 자동댓글 기록 · 병목 상태" : view === "home-verified" ? "개인 파란체크 원글 자동댓글 · 대기 큐 · 게시 타임라인" : "좋아요 1000+ · 미디어 포함 · X 수동 검토/예약 워크플로우"}
             autoRefresh={autoRefresh}
             busy={controlsBusy}
             onRefresh={() => runAction("refresh-data", () => load(view), "새로고침 완료")}
@@ -1310,7 +1113,9 @@ function Dashboard() {
           />
           <div className="flex flex-1 flex-col">
             <div className="@container/main flex flex-1 flex-col gap-4 py-4 md:gap-6 md:py-6">
-              {view === "service-status" ? (
+              {view === "performance" ? (
+                <PerformanceBoard />
+              ) : view === "service-status" ? (
                 <ServiceStatusBoard
                   data={data}
                   loading={loading}
@@ -1416,55 +1221,12 @@ function Dashboard() {
 
                 <Card>
                   <CardHeader>
-                    <CardTitle>스캔/보강</CardTitle>
+                    <CardTitle>예약 방식</CardTitle>
                     <CardDescription>
-                      발굴 스캔, 최근 게시 스타일 자동예약, 미리보기 보강을 제어합니다.
+                      자동 예약·예약 게시 버튼이 X 예약으로 보낼지, 로컬에서 직접 게시할지 정합니다.
                     </CardDescription>
                   </CardHeader>
                   <CardContent className="grid grid-cols-2 gap-2">
-                    <Button
-                      variant={summary.autoDiscoveryEnabled ? "outline" : "default"}
-                      disabled={controlsBusy}
-                      onClick={() =>
-                        runAction("auto-scan", () => api("/api/discovery/auto-scan", {
-                          method: "POST",
-                          body: JSON.stringify({ enabled: !summary.autoDiscoveryEnabled }),
-                        }), "자동 발굴 설정 변경됨")
-                      }
-                    >
-                      {summary.autoDiscoveryEnabled ? <PauseCircleIcon data-icon="inline-start" /> : <PlayCircleIcon data-icon="inline-start" />}
-                      {summary.autoDiscoveryEnabled ? "중지" : "재개"}
-                    </Button>
-                    <Button
-                      variant="outline"
-                      disabled={controlsBusy}
-                      onClick={() =>
-                        runAction("refresh-previews", () => api("/api/discovery/refresh-previews", {
-                          method: "POST",
-                          body: JSON.stringify({ limit: 5 }),
-                        }), "미리보기 보강 완료")
-                      }
-                    >
-                      <RefreshCcwIcon data-icon="inline-start" />
-                      보강
-                    </Button>
-                    <Button
-                      className="col-span-2"
-                      variant={summary.groupApproval?.enabled ? "outline" : "default"}
-                      disabled={controlsBusy}
-                      onClick={() =>
-                        runAction("group-approval", () => api("/api/discovery/group-approval", {
-                          method: "POST",
-                          body: JSON.stringify({ enabled: !summary.groupApproval?.enabled }),
-                        }), "그룹 승인 게시 설정 변경됨")
-                      }
-                    >
-                      {summary.groupApproval?.enabled ? <PauseCircleIcon data-icon="inline-start" /> : <PlayCircleIcon data-icon="inline-start" />}
-                      {summary.groupApproval?.enabled ? "그룹 승인 게시 중지" : "그룹 승인 게시 시작"}
-                    </Button>
-                    <p className="col-span-2 text-xs text-muted-foreground">
-                      단계 {summary.groupApproval?.rolloutStage || "shadow"} · 일일 상한 {summary.groupApproval?.dailyPostCap || 8} · 승인된 A/B만 예약. C와 미승인 행은 게시하지 않습니다.
-                    </p>
                     <div className="col-span-2 grid gap-2">
                       <Label htmlFor="schedule-delivery-mode">예약 방식</Label>
                       <Select
@@ -1485,19 +1247,6 @@ function Dashboard() {
                         로컬은 예약 시각이 되면 대시보드 `게시`와 같은 경로로 올립니다. 현재 예약 {summary.xNativeScheduledCount || 0}건 X / {summary.localScheduledCount || 0}건 로컬.
                       </p>
                     </div>
-                    <Button
-                      className="col-span-2"
-                      disabled={controlsBusy}
-                      onClick={() =>
-                        runAction("scan", () => api("/api/discovery/run", {
-                          method: "POST",
-                          body: JSON.stringify({ minLikes: 1000, maxScrolls: 20 }),
-                        }), "스캔 완료")
-                      }
-                    >
-                      {busy === "scan" ? <Loader2Icon data-icon="inline-start" className="animate-spin" /> : <DatabaseZapIcon data-icon="inline-start" />}
-                      지금 스캔
-                    </Button>
                   </CardContent>
                 </Card>
               </div>
@@ -1530,31 +1279,6 @@ function Dashboard() {
                       <div className="rounded-lg border p-3">
                         <div className="text-xs text-muted-foreground">하트수</div>
                         <div className="text-xl font-semibold tabular-nums">{compact(summary.heartCount)}</div>
-                      </div>
-                    </div>
-                    <div className="grid gap-3 rounded-lg border p-3">
-                      <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
-                        <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-2 font-medium">
-                            <SparklesIcon className="size-4" />
-                            검수큐 병렬 작성
-                            <Badge variant={Number(data?.terafabx?.verifiedReview?.pendingToTarget || 0) === 0 ? "secondary" : "outline"}>
-                              {Number(data?.terafabx?.verifiedReview?.pendingToTarget || 0) === 0 ? "완료" : `남은 ${compact(data?.terafabx?.verifiedReview?.pendingToTarget)}`}
-                            </Badge>
-                            <Badge variant="outline">동시 {compact(data?.terafabx?.verifiedReview?.lastConcurrency || data?.terafabx?.verifiedReview?.batchSize || 5)}개</Badge>
-                          </div>
-                          <p className="text-sm text-muted-foreground">
-                            검수대기 {compact(summary.pendingCommentReviewCount)} / {compact(data?.terafabx?.verifiedReview?.targetCount || 288)} · 최근 배치 {compact(data?.terafabx?.verifiedReview?.lastAdded)}개 · 다음 {formatDate(data?.terafabx?.verifiedReview?.nextRunAt)}
-                          </p>
-                        </div>
-                        <Badge variant={data?.terafabx?.verifiedReview?.enabled ? "secondary" : "outline"}>
-                          {data?.terafabx?.verifiedReview?.enabled ? "ON" : "OFF"}
-                        </Badge>
-                      </div>
-                      <div className="grid grid-cols-3 gap-2">
-                        <Button size="sm" disabled={controlsBusy} onClick={() => runTerafabx("verified-review", "run")}>5개 작성</Button>
-                        <Button size="sm" variant="outline" disabled={controlsBusy} onClick={() => runTerafabx("verified-review", "enable")}>ON</Button>
-                        <Button size="sm" variant="outline" disabled={controlsBusy} onClick={() => runTerafabx("verified-review", "disable")}>OFF</Button>
                       </div>
                     </div>
                     <div className="grid gap-3 rounded-lg border p-3">
@@ -1637,42 +1361,6 @@ function Dashboard() {
                         <Button size="sm" disabled={controlsBusy} onClick={() => runTerafabx("comment", "run")}>1회</Button>
                         <Button size="sm" variant="outline" disabled={controlsBusy} onClick={() => runTerafabx("comment", "enable")}>ON</Button>
                         <Button size="sm" variant="outline" disabled={controlsBusy} onClick={() => runTerafabx("comment", "disable")}>OFF</Button>
-                      </div>
-                    </div>
-                    <div className="grid gap-3 rounded-lg border p-3">
-                      <div className="flex items-center justify-between gap-3">
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2 font-medium">
-                            <HeartIcon className="size-4" />
-                            하트 {data?.terafabx?.heart?.enabled ? "ON" : "OFF"}
-                          </div>
-                          <p className="truncate text-sm text-muted-foreground">
-                            최근 {compact(data?.terafabx?.heart?.lastCount)}개 · 다음 {formatDate(data?.terafabx?.heart?.nextRunAt)}
-                          </p>
-                        </div>
-                      </div>
-                      <div className="grid grid-cols-3 gap-2">
-                        <Button size="sm" disabled={controlsBusy} onClick={() => runTerafabx("heart", "run")}>1회</Button>
-                        <Button size="sm" variant="outline" disabled={controlsBusy} onClick={() => runTerafabx("heart", "enable")}>ON</Button>
-                        <Button size="sm" variant="outline" disabled={controlsBusy} onClick={() => runTerafabx("heart", "disable")}>OFF</Button>
-                      </div>
-                    </div>
-                    <div className="grid gap-3 rounded-lg border p-3">
-                      <div className="flex items-center justify-between gap-3">
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2 font-medium">
-                            <UserPlusIcon className="size-4" />
-                            팔로우 {data?.terafabx?.follow?.enabled ? "ON" : "OFF"}
-                          </div>
-                          <p className="truncate text-sm text-muted-foreground">
-                            최근 {compact(data?.terafabx?.follow?.lastCount || 0)}명 · 다음 {formatDate(data?.terafabx?.follow?.nextRunAt)}
-                          </p>
-                        </div>
-                      </div>
-                      <div className="grid grid-cols-3 gap-2">
-                        <Button size="sm" disabled={controlsBusy} onClick={() => runTerafabx("follow", "run")}>1회</Button>
-                        <Button size="sm" variant="outline" disabled={controlsBusy} onClick={() => runTerafabx("follow", "enable")}>ON</Button>
-                        <Button size="sm" variant="outline" disabled={controlsBusy} onClick={() => runTerafabx("follow", "disable")}>OFF</Button>
                       </div>
                     </div>
                     <div className="grid gap-3 rounded-lg border p-3">

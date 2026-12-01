@@ -1,12 +1,11 @@
 import {
   ActivityIcon,
   CalendarClockIcon,
-  CheckCircle2Icon,
+  ChartLineIcon,
   CircleHelpIcon,
   CommandIcon,
   SearchIcon,
   Settings2Icon,
-  SparklesIcon,
   BadgeCheckIcon,
   BookOpenIcon,
 } from "lucide-react"
@@ -25,9 +24,9 @@ import {
 } from "@/components/ui/sidebar"
 
 const viewItems = [
-  { id: "discovered", title: "발굴됨", icon: <SparklesIcon /> },
-  { id: "scheduled", title: "게시예정", icon: <CalendarClockIcon /> },
-  { id: "posted", title: "게시됨", icon: <CheckCircle2Icon /> },
+  // 2026-12-01: 발굴됨·게시예정·게시됨은 편성 하나로 묶고, 안에서 탭으로 나눠 본다.
+  { id: "scheduled", title: "편성", icon: <CalendarClockIcon />, views: ["discovered", "scheduled", "posted"] },
+  { id: "performance", title: "성과", icon: <ChartLineIcon /> },
   { id: "automation", title: "자동화", icon: <Settings2Icon /> },
   { id: "home-verified", title: "파란체크 자동댓글", icon: <BadgeCheckIcon /> },
   { id: "service-status", title: "외부 서비스 상태", icon: <ActivityIcon /> },
@@ -54,10 +53,10 @@ export function AppSidebar({
   const navMain = viewItems.map((item) => ({
     ...item,
     url: "#",
-    isActive: view === item.id,
+    isActive: "views" in item && item.views ? item.views.includes(view) : view === item.id,
     badge:
-      item.id === "discovered"
-        ? summary.discoveredCount
+      item.id === "performance"
+        ? "조회"
         : item.id === "scheduled"
           ? summary.scheduledCount
           : item.id === "posted"
@@ -77,7 +76,7 @@ export function AppSidebar({
                     : "운영",
     onClick: item.href
       ? () => { window.location.assign(item.href); }
-      : () => onViewChange(item.id),
+      : () => { if (!("views" in item && item.views?.includes(view))) onViewChange(item.id) },
   }))
 
   const navSecondary = [

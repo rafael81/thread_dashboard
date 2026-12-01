@@ -25,6 +25,7 @@ const { COMMENT_SPEECH_VERSION, commentSpeechRules, commentSpeechJudgeRules, rec
 const xAccountIdentity = require("./lib/x-account-identity");
 const contentLanguage = require("./lib/content-language");
 const serviceStatus = require("./lib/service-status");
+const performanceMetrics = require("./lib/performance-metrics");
 const {
   isHomeVerifiedUpstreamPath,
   normalizeHomeVerifiedUpstream,
@@ -479,12 +480,25 @@ const TERAFABX_GEMINI_GENERATION_FALLBACK_ENABLED = process.env.TERAFABX_GEMINI_
 const TERAFABX_GEMINI_CHROME_PORT = Number(process.env.TERAFABX_GEMINI_CHROME_PORT || 9234);
 const TERAFABX_VERIFIED_REVIEW_GEMINI_PORT_BASE = Number(process.env.TERAFABX_VERIFIED_REVIEW_GEMINI_PORT_BASE || TERAFABX_GEMINI_CHROME_PORT + 10);
 const TERAFABX_GEMINI_PROFILE_DIR = process.env.TERAFABX_GEMINI_PROFILE_DIR || path.join(__dirname, ".data", "chrome-profiles", "terafabx-gemini-review");
+// 2026-12-01 user "gemini 2개로 줄이고 항상 띄우고 다 사용하면 리소스를 정리하는식으로 운영":
+// every Gemini web call runs on one of TERAFABX_GEMINI_WORKER_COUNT always-on headless Chromes (pool ports),
+// instead of launching/killing a Chrome per worker profile per call.
+const TERAFABX_GEMINI_WORKER_COUNT = Math.max(1, Number(process.env.TERAFABX_GEMINI_WORKER_COUNT || 2));
+const TERAFABX_GEMINI_POOL_ENABLED = !/^(0|false|no)$/i.test(String(process.env.TERAFABX_GEMINI_POOL || "true"));
+const TERAFABX_GEMINI_POOL_PORTS = String(process.env.TERAFABX_GEMINI_POOL_PORTS || "9291,9292").split(",").map((v) => Number(v.trim())).filter(Boolean).slice(0, TERAFABX_GEMINI_WORKER_COUNT);
+// Pool Chromes reuse already logged-in Gemini profiles (no template profile exists to seed new ones).
+const TERAFABX_GEMINI_POOL_PROFILE_SUFFIXES = String(process.env.TERAFABX_GEMINI_POOL_PROFILES || "own-post-reply-1,home-verified-1").split(",").map((v) => v.trim()).filter(Boolean);
+const TERAFABX_GEMINI_POOL_RECYCLE_USES = Math.max(10, Number(process.env.TERAFABX_GEMINI_POOL_RECYCLE_USES || 80));
 const TERAFABX_GEMINI_PROFILE_TEMPLATE_DIR = process.env.TERAFABX_GEMINI_PROFILE_TEMPLATE_DIR || path.join(__dirname, ".data", "chrome-profiles", "pink-default-visible-9224");
 const TERAFABX_GEMINI_REVIEW_DIR = process.env.TERAFABX_GEMINI_REVIEW_DIR || path.join(__dirname, ".data", "terafabx-gemini-reviews");
 const TERAFABX_VERIFIED_REVIEW_GROK_TIMEOUT_MS = Number(process.env.TERAFABX_VERIFIED_REVIEW_GROK_TIMEOUT_MS || 90_000);
 const FXTWITTER_API_BASE = process.env.FXTWITTER_API_BASE || "https://api.fxtwitter.com";
 const FXTWITTER_CONVERSATION_API_BASE = process.env.FXTWITTER_CONVERSATION_API_BASE
   || "https://fxembed-guest.spacexai.workers.dev/api";
+// 2026-12-01 user "아예 우리워커로 전환하자": every fxtwitter v2 call (/2/*) goes to our FxEmbed worker first and
+// falls back to the public api.fxtwitter.com. v1 paths (/status/<id>, /<handle>/status/<id>) stay on the public API
+// because the worker answers them with an HTML embed page.
+const FXTWITTER_V2_API_BASE = process.env.FXTWITTER_V2_API_BASE || FXTWITTER_CONVERSATION_API_BASE;
 
 let naverAdpostRevenueCache = null;
 
@@ -2743,7 +2757,7 @@ async function discoverTerafabxHomeVerifiedCandidates(options = {}) {
       batchSize: options.batchSize || 40,
       concurrency: options.concurrency || 5,
     });
-    const japanese = await commentLanguage.collectJapaneseCandidates({ base: FXTWITTER_API_BASE, batchSize: 12 });
+    const japanese = await commentLanguage.collectJapaneseCandidates({ base: FXTWITTER_V2_API_BASE, batchSize: 12 });
     raw = commentLanguage.mixLanguages([...(Array.isArray(collected.candidates) ? collected.candidates : []), ...japanese.candidates]);
   }
 
@@ -2894,7 +2908,7 @@ async function fetchCommentSourceAlternative(url, id) {
 // Original media are collected before generation and independently checked again before X writes.
 async function fetchCommentSourceStatus(url) {
   const id = parseXStatusUrl(url)?.id;
-  const data = await requestExternalJson(`${FXTWITTER_API_BASE.replace(/\/$/, "")}/2/status/${id}?about_account=1`, 20000);
+  const data = await requestFxTwitterProfileJson(`/2/status/${id}?about_account=1`, 20000);
   if (Number(data?.code) !== 200 || !data.status?.id) throw new Error(data?.message || "댓글 원문 확보 실패");
   const alternative = await fetchCommentSourceAlternative(url, id);
   const verified = commentMedia.reconcileSourceText(data.status, alternative);
@@ -4230,7 +4244,7 @@ async function runTerafabxHomeVerifiedCommentPrepareCycle(options = {}) {
       if (!authorGroups.has(key)) authorGroups.set(key, []);
       authorGroups.get(key).push(post);
     }
-    const prepareConcurrency = Math.max(1, terafabxBrowserConcurrency(5));
+    const prepareConcurrency = Math.max(1, terafabxBrowserConcurrency(TERAFABX_GEMINI_WORKER_COUNT));
     const prepareGroup = createTerafabxGeminiConsumerGroup(prepareConcurrency, {
       resourceFactory: (workerIndex) => ({
         workerIndex,
@@ -7205,6 +7219,8 @@ function terafabxChromeLaunchArgs({ port, profileDir, headless = true } = {}) {
 async function ensureTerafabxGeminiHeadlessBrowser(options = {}) {
   const port = Number(options.port || TERAFABX_GEMINI_CHROME_PORT);
   const profileDir = options.profileDir || TERAFABX_GEMINI_PROFILE_DIR;
+  // Per-worker Gemini Chromes are no longer launched: calls run on the always-on pool (runTerafabxGeminiScript).
+  if (isTerafabxGeminiPoolRedirect(port, profileDir)) return { launched: false, pooled: true, port, profileDir, pids: [] };
   const existingPids = await chromePidsForPort(port);
   if (existingPids.length) {
     await waitForChromePort(port, 3000);
@@ -7221,6 +7237,7 @@ async function ensureTerafabxGeminiHeadlessBrowser(options = {}) {
   const headless = Object.prototype.hasOwnProperty.call(options, "headless")
     ? Boolean(options.headless)
     : !/^(1|true|yes)$/i.test(String(process.env.TERAFABX_GEMINI_HEADED || ""));
+  if (terafabxGeminiPoolInstanceByPort(port)) await killTerafabxGeminiChromes({ keepPorts: [port], onlyProfileDir: profileDir });
   const args = terafabxChromeLaunchArgs({ port, profileDir, headless });
   const child = spawn(chromeExecutablePath(), args, { detached: true, stdio: "ignore" });
   let childExit = null;
@@ -7243,6 +7260,8 @@ async function ensureTerafabxGeminiHeadlessBrowser(options = {}) {
 async function closeTerafabxGeminiHeadlessBrowser(options = {}) {
   const port = Number(options.port || TERAFABX_GEMINI_CHROME_PORT);
   const profileDir = options.profileDir || TERAFABX_GEMINI_PROFILE_DIR;
+  // Pool Chromes stay up; the pool cleans its own tabs after each call.
+  if (isTerafabxGeminiPoolRedirect(port, profileDir) || terafabxGeminiPoolInstanceByPort(port)) return { pooled: true, closedTabs: [], killedPids: [], remainingPids: [] };
   const closedTabs = [];
   try {
     const tabs = await requestJsonForPort(port, "GET", "/json/list");
@@ -9345,19 +9364,33 @@ function terafabxFxTwitterAccountBatch(accounts, options = {}) {
   };
 }
 
+// 2026-12-01: api.fxtwitter.com /2/profile/* returns HTTP 404 {"code":404,"results":[]} for ~25% of calls
+// (transient, same request succeeds a moment later). Retry the same path on our own FxEmbed worker.
+async function requestFxTwitterProfileJson(pathAndQuery, timeoutMs = 20_000) {
+  const primaryBase = String(FXTWITTER_V2_API_BASE || FXTWITTER_API_BASE).replace(/\/$/, "");
+  const primary = `${primaryBase}${pathAndQuery}`;
+  try {
+    return await requestExternalJson(primary, timeoutMs);
+  } catch (error) {
+    const publicBase = String(FXTWITTER_API_BASE || "https://api.fxtwitter.com").replace(/\/$/, "");
+    const fallbackBase = publicBase !== primaryBase ? publicBase : String(FXTWITTER_CONVERSATION_API_BASE || "").replace(/\/$/, "");
+    if (!fallbackBase || !/HTTP (404|429|5\d\d)|timed? ?out|ECONNRESET|fetch failed/i.test(String(error?.message || ""))) throw error;
+    logEvent("fxtwitter_profile_fallback", { path: pathAndQuery.split("?")[0], error: String(error.message).slice(0, 160) });
+    return await requestExternalJson(`${fallbackBase}${pathAndQuery}`, timeoutMs);
+  }
+}
+
 async function fetchFxTwitterFollowingPage({ handle = REQUIRED_X_HANDLE, cursor = "" } = {}) {
   const query = new URLSearchParams({ count: "100" });
   if (cursor) query.set("cursor", cursor);
-  const apiUrl = `${FXTWITTER_API_BASE.replace(/\/$/, "")}/2/profile/${encodeURIComponent(String(handle).replace(/^@/, ""))}/following?${query}`;
-  const data = await requestExternalJson(apiUrl, 20_000);
+  const data = await requestFxTwitterProfileJson(`/2/profile/${encodeURIComponent(String(handle).replace(/^@/, ""))}/following?${query}`, 20_000);
   if (Number(data?.code) !== 200 || !Array.isArray(data?.results)) throw new Error(data?.message || "fxtwitter following list missing");
   return data;
 }
 
 async function fetchFxTwitterProfileStatuses({ handle, cutoffSeconds } = {}) {
   const query = new URLSearchParams({ count: "100", since: String(Math.max(0, Math.floor(Number(cutoffSeconds) || 0))) });
-  const apiUrl = `${FXTWITTER_API_BASE.replace(/\/$/, "")}/2/profile/${encodeURIComponent(String(handle || "").replace(/^@/, ""))}/statuses?${query}`;
-  const data = await requestExternalJson(apiUrl, 20_000);
+  const data = await requestFxTwitterProfileJson(`/2/profile/${encodeURIComponent(String(handle || "").replace(/^@/, ""))}/statuses?${query}`, 20_000);
   if (data == null || Number(data?.code) === 204) return { code: 200, results: [] };
   if (Number(data?.code) !== 200 || !Array.isArray(data?.results)) throw new Error(data?.message || "fxtwitter profile statuses missing");
   return data;
@@ -9495,7 +9528,7 @@ async function getExternalServiceStatus({ force = false } = {}) {
   const probeJobs = [];
   if (postId) {
     probeJobs.push(serviceStatus.timedProbe(async () => {
-      const data = await requestExternalJson(`${FXTWITTER_API_BASE.replace(/\/$/, "")}/2/status/${encodeURIComponent(postId)}`, 8000);
+      const data = await requestFxTwitterProfileJson(`/2/status/${encodeURIComponent(postId)}`, 8000);
       if (Number(data?.code) !== 200) throw new Error(`code ${data?.code}`);
       return { target: `status/${postId}` };
     }).then((probe) => { probes.fxtwitter = probe; }));
@@ -9595,8 +9628,11 @@ function terafabxOwnPostConversationAllowed(value = {}, rootUrl = "", now = Date
 async function fetchTerafabxOwnRootStatusPage({ cursor = "", fetchJson = requestExternalJson } = {}) {
   const query = new URLSearchParams({ count: "100", since: "0" });
   if (cursor) query.set("cursor", cursor);
-  const apiUrl = `${FXTWITTER_API_BASE.replace(/\/$/, "")}/2/profile/${encodeURIComponent(REQUIRED_X_HANDLE)}/statuses?${query}`;
-  const data = await fetchJson(apiUrl, 20_000);
+  const pathAndQuery = `/2/profile/${encodeURIComponent(REQUIRED_X_HANDLE)}/statuses?${query}`;
+  // 2026-12-01: api.fxtwitter.com 404s ~25% of these calls; the default path retries on our FxEmbed worker.
+  const data = fetchJson === requestExternalJson
+    ? await requestFxTwitterProfileJson(pathAndQuery, 20_000)
+    : await fetchJson(`${FXTWITTER_API_BASE.replace(/\/$/, "")}${pathAndQuery}`, 20_000);
   if (data == null || Number(data?.code) === 204) return { roots: [], nextCursor: "", exhausted: true };
   if (Number(data?.code) !== 200 || !Array.isArray(data?.results)) throw new Error(data?.message || "fxtwitter own profile statuses missing");
   const roots = data.results.map(normalizeTerafabxOwnRootStatus).filter(Boolean);
@@ -11070,6 +11106,8 @@ function mergeTerafabxAvatarEnrichment(currentRows = [], enrichedRows = []) {
 }
 
 async function ensureTerafabxFxTwitterAvatars({ limit = 20 } = {}) {
+  // 2026-12-01 user "프로필 사진 가져오는 기능제거": no more fxtwitter avatar lookups (deleted posts 404'd every refresh).
+  if (limit !== "force") return { queueChanged: false, historyChanged: false, pendingChanged: false, fetched: 0, disabled: true };
   const queue = loadTerafabxCommentReviewQueue();
   const queueResult = await enrichTerafabxAvatarList(queue, { limit, eventType: "terafabx_review_queue_avatar_enriched" });
   if (queueResult.changed) saveTerafabxCommentReviewQueue(queueResult.rows);
@@ -16387,7 +16425,7 @@ async function runTerafabxOwnPostFullCoverageCycle(options = {}) {
   const collectConversation = options.collectConversation || collectTerafabxOwnPostConversation;
   const analyzeContext = options.analyzeContext || analyzeTerafabxOwnPostRootContext;
   const rootConcurrency = Math.max(1, Math.min(5, Number(options.rootConcurrency || 5)));
-  const globalGeminiConcurrency = terafabxBrowserConcurrency(TERAFABX_OWN_POST_REPLY_CONCURRENCY);
+  const globalGeminiConcurrency = terafabxBrowserConcurrency(Math.min(TERAFABX_GEMINI_WORKER_COUNT, TERAFABX_OWN_POST_REPLY_CONCURRENCY));
   let globalGeminiConsumerGroup = null;
   clearTerafabxOwnPostReplyXIdleCleanup();
   terafabxOwnPostReplyBusy = true;
@@ -24669,6 +24707,65 @@ async function loadDiscoveryDashboardDetails(activeView, allRows, nowMs, depende
   };
 }
 
+// ---- 성과 (x-autopilot 성과 메뉴 포팅, 2026-12-01)
+const performanceStore = performanceMetrics.createPerformanceStore(path.join(__dirname, ".data/performance-metrics.json"));
+let performanceCollectBusy = false;
+
+function performanceSeriesOf(row) {
+  if (row.story?.series) return row.story.series;
+  const key = String(row.canonicalUrl || "");
+  if (key.startsWith("community:")) return "커뮤니티 짤";
+  if (key.startsWith("info-post:")) return "해설글";
+  if (/threads\.(net|com)/.test(key)) return "Threads 미러";
+  return "기타";
+}
+
+async function listPerformanceRoots(nowMs = Date.now()) {
+  const storyPolicy = readJsonFile(path.join(__dirname, ".data/story-drafts/operations-policy.json"), {});
+  const dailyPolicy = readJsonFile(path.join(__dirname, ".data/story-drafts/daily-ten-policy.json"), {});
+  const allRows = mergeDailyDashboardRows(mergeStoryDashboardRows(
+    mergeDiscoveryRowsWithMirrorHistory(await listDiscoveryRows(300), nowMs),
+    storyLocalQueue.read().items, __dirname,
+    { dispatchActive: storyPolicy.deliveryMode === "local_post" && (storyPolicy.dispatchEnabled === true || storyPolicy.headlessDispatchEnabled === true) },
+  ), __dirname, nowMs, { dispatchActive: dailyPolicy.enabled === true });
+  const handleRe = new RegExp(`x\\.com/${REQUIRED_X_HANDLE}/status/`, "i");
+  const seen = new Set();
+  const roots = [];
+  for (const raw of allRows) {
+    const row = dashboardDiscoveryRow(raw, nowMs);
+    if (row.status !== "posted" || !row.xPostUrl || !handleRe.test(row.xPostUrl) || !row.postedAt) continue;
+    if (nowMs - Date.parse(row.postedAt) > 31 * 864e5) continue;
+    const statusId = performanceMetrics.statusIdOf(row.xPostUrl);
+    if (!statusId || seen.has(statusId)) continue;
+    seen.add(statusId);
+    roots.push({
+      statusId, url: row.xPostUrl, postedAt: row.postedAt, series: performanceSeriesOf(row),
+      preview: String(row.textPreview || row.story?.title || "").split("\n").find((l) => l.trim())?.slice(0, 80) || "",
+      ownReplies: Array.isArray(row.story?.replies) ? row.story.replies.length : 0,
+    });
+  }
+  return roots;
+}
+
+async function runPerformanceCollect() {
+  if (performanceCollectBusy || gracefulServerShutdownStarted) return null;
+  performanceCollectBusy = true;
+  try {
+    const roots = await listPerformanceRoots();
+    const result = await performanceMetrics.collectPerformanceMetrics({
+      store: performanceStore, handle: REQUIRED_X_HANDLE, roots,
+      fetchJson: (p) => requestFxTwitterProfileJson(p, 20_000), log: logEvent,
+    });
+    if (result.posts || result.errors) logEvent("performance_metrics_collected", result);
+    return result;
+  } catch (error) {
+    logEvent("performance_metrics_error", { error: error.message });
+    return null;
+  } finally {
+    performanceCollectBusy = false;
+  }
+}
+
 async function getDiscoveryDashboardData(requestUrl = "/api/discovery/dashboard") {
   const parsedUrl = new URL(requestUrl, "http://localhost");
   const activeView = parsedUrl.searchParams.get("view") || "discovered";
@@ -26721,9 +26818,114 @@ async function terafabxRecycleGeminiInstance(chromePort, profileDir) {
   return { port, profileDir, killedPids: pids };
 }
 
+function terafabxGeminiPoolInstances() {
+  return TERAFABX_GEMINI_POOL_PORTS.map((port, index) => ({
+    index, port, profileDir: `${TERAFABX_GEMINI_PROFILE_DIR}-${TERAFABX_GEMINI_POOL_PROFILE_SUFFIXES[index] || `pool-${index + 1}`}`, key: `gemini-pool:${port}`,
+  }));
+}
+
+function terafabxGeminiPoolInstanceByPort(port) {
+  if (!TERAFABX_GEMINI_POOL_ENABLED) return null;
+  return terafabxGeminiPoolInstances().find((item) => item.port === Number(port)) || null;
+}
+
+function isTerafabxGeminiPoolRedirect(port, profileDir) {
+  if (!TERAFABX_GEMINI_POOL_ENABLED || !TERAFABX_GEMINI_POOL_PORTS.length) return false;
+  if (terafabxGeminiPoolInstanceByPort(port)) return false;
+  return isManagedTerafabxGeminiProfileDir(profileDir || TERAFABX_GEMINI_PROFILE_DIR);
+}
+
+function pickTerafabxGeminiPoolInstance() {
+  const load = (item) => {
+    const pool = terafabxGeminiWebPool(item.key);
+    return pool.queue.length + (pool.busy ? 1 : 0);
+  };
+  return terafabxGeminiPoolInstances().sort((a, b) => load(a) - load(b) || a.index - b.index)[0];
+}
+
+const terafabxGeminiPoolUses = new Map();
+
+// After every call: point the agent-browser tab at about:blank (frees the Gemini page) and close leftover Gemini tabs.
+// Every TERAFABX_GEMINI_POOL_RECYCLE_USES calls the Chrome is restarted to release accumulated memory.
+async function terafabxGeminiPoolAfterUse(instance, scriptPath, label) {
+  const uses = (terafabxGeminiPoolUses.get(instance.port) || 0) + 1;
+  terafabxGeminiPoolUses.set(instance.port, uses);
+  const cdp = `http://127.0.0.1:${instance.port}`;
+  let blank = null;
+  try {
+    const { agentBrowserInvocation } = require(scriptPath);
+    const invocation = agentBrowserInvocation(cdp, ["open", "about:blank"]);
+    blank = await execFileOutput(invocation.bin, invocation.args, { timeout: 20_000 });
+  } catch (error) {
+    blank = { error: error.message };
+  }
+  const closed = await cleanupTerafabxGeminiWorkTabs({ port: instance.port, profileDir: instance.profileDir }).catch((error) => ({ error: error.message }));
+  let recycled = false;
+  if (uses % TERAFABX_GEMINI_POOL_RECYCLE_USES === 0) {
+    await terafabxRecycleGeminiInstance(instance.port, instance.profileDir).catch(() => null);
+    recycled = true;
+  }
+  if (recycled || uses % 20 === 0) {
+    logEvent("terafabx_gemini_pool_cleanup", { label, port: instance.port, uses, recycled, blankOk: !blank?.error && !blank?.code, closedTabs: closed?.closedTabs?.length ?? null });
+  }
+}
+
+// Kill headless Chromes that run a managed Gemini profile on a non-pool port (old per-worker browsers).
+async function killTerafabxGeminiChromes({ keepPorts = [], onlyProfileDir = null } = {}) {
+  const ps = await execFileOutput("ps", ["-axo", "pid=,command="], { maxBuffer: 16 * 1024 * 1024 });
+  const killed = [];
+  for (const line of String(ps.stdout || "").split("\n")) {
+    const m = line.match(/^\s*(\d+)\s+(.*)$/);
+    if (!m) continue;
+    const command = m[2];
+    const portMatch = command.match(/--remote-debugging-port=(\d+)/);
+    const dirMatch = command.match(/--user-data-dir=(\S+)/);
+    if (!portMatch || !dirMatch) continue;
+    if (keepPorts.includes(Number(portMatch[1]))) continue;
+    if (!isManagedTerafabxGeminiProfileDir(dirMatch[1])) continue;
+    if (onlyProfileDir && path.resolve(dirMatch[1]) !== path.resolve(onlyProfileDir)) continue;
+    try { process.kill(Number(m[1]), "SIGTERM"); killed.push({ pid: Number(m[1]), port: Number(portMatch[1]) }); } catch {}
+  }
+  if (killed.length) await sleep(1500);
+  return killed;
+}
+
+async function warmTerafabxGeminiPool() {
+  if (!TERAFABX_GEMINI_POOL_ENABLED) return [];
+  const killed = await killTerafabxGeminiChromes({ keepPorts: TERAFABX_GEMINI_POOL_PORTS });
+  if (killed.length) logEvent("terafabx_gemini_pool_old_workers_closed", { count: killed.length, ports: [...new Set(killed.map((k) => k.port))] });
+  const results = [];
+  for (const instance of terafabxGeminiPoolInstances()) {
+    const result = await ensureTerafabxGeminiHeadlessBrowser({ port: instance.port, profileDir: instance.profileDir })
+      .catch((error) => ({ error: error.message }));
+    results.push({ port: instance.port, launched: Boolean(result?.launched), error: result?.error || null });
+  }
+  logEvent("terafabx_gemini_pool_warm", { workers: results });
+  return results;
+}
+
 async function runTerafabxGeminiScript(scriptPath, args, options = {}) {
   const label = options.label || path.basename(scriptPath);
-  return withTerafabxGeminiWebSlot(label, async () => {
+  if (isTerafabxGeminiPoolRedirect(options.chromePort, options.profileDir)) {
+    const instance = pickTerafabxGeminiPoolInstance();
+    const cdp = `http://127.0.0.1:${instance.port}`;
+    const pooledArgs = args.map((value, index) => (args[index - 1] === "--cdp" ? cdp : value));
+    const pooledOptions = { ...options, chromePort: instance.port, profileDir: instance.profileDir };
+    return withTerafabxGeminiWebSlot(label, async () => {
+      await ensureTerafabxGeminiHeadlessBrowser({ port: instance.port, profileDir: instance.profileDir });
+      try {
+        return await runTerafabxGeminiScriptBody(scriptPath, pooledArgs, pooledOptions, label);
+      } finally {
+        await terafabxGeminiPoolAfterUse(instance, scriptPath, label).catch(() => null);
+      }
+    }, options.priority || "normal", instance.key);
+  }
+  return withTerafabxGeminiWebSlot(label, () => runTerafabxGeminiScriptBody(scriptPath, args, options, label),
+    options.priority || "normal", options.resourceKey || `${options.chromePort || "none"}:${options.profileDir || "default"}`);
+}
+
+async function runTerafabxGeminiScriptBody(scriptPath, args, options = {}, label = path.basename(scriptPath)) {
+  {
     let result = await runNodeScript(scriptPath, args, options);
     if (options.chromePort && isTerafabxGeminiScriptTimeout(result)) {
       logEvent("terafabx_gemini_instance_recycle", { label, chromePort: options.chromePort, profileDir: options.profileDir || null, reason: "script_timeout" });
@@ -26743,7 +26945,7 @@ async function runTerafabxGeminiScript(scriptPath, args, options = {}) {
     await ensureTerafabxGeminiHeadlessBrowser({ port: options.chromePort, profileDir: options.profileDir });
     result = await runNodeScript(scriptPath, args, options);
     return result;
-  }, options.priority || "normal", options.resourceKey || `${options.chromePort || "none"}:${options.profileDir || "default"}`);
+  }
 }
 
 function execFileOutput(file, args = [], options = {}) {
@@ -27022,23 +27224,6 @@ const server = http.createServer(async (req, res) => {
   }
   if (req.method === "GET" && req.url.startsWith("/api/discovery/automation-stream")) {
     streamAutomationLiveEvents(req, res);
-    return;
-  }
-  if ((req.method === "GET" || req.method === "HEAD") && req.url.startsWith("/api/terafabx/avatar")) {
-    try {
-      const parsed = new URL(req.url, "http://localhost");
-      const targetUrl = parsed.searchParams.get("url") || "";
-      const profile = await fetchFxTwitterAuthorProfile(targetUrl);
-      if (!profile?.avatarUrl) throw new Error("avatar not found");
-      res.writeHead(302, {
-        location: profile.avatarUrl,
-        "cache-control": "public, max-age=3600",
-      });
-      res.end();
-    } catch (error) {
-      logEvent("terafabx_avatar_proxy_error", { error: error.message });
-      json(res, 404, { ok: false, error: error.message });
-    }
     return;
   }
   if (req.method === "GET" && req.url === "/api/terafabx/comment-reviews") {
@@ -27438,6 +27623,17 @@ const server = http.createServer(async (req, res) => {
       json(res, 200, { ok: true, result, status: getTerafabxAutomationStatus() });
     } catch (error) {
       logEvent("terafabx_affiliate_comment_action_error", { error: error.message });
+      json(res, 500, { ok: false, error: error.message });
+    }
+    return;
+  }
+  if (req.method === "GET" && (req.url === "/api/performance" || req.url.startsWith("/api/performance?"))) {
+    try {
+      const days = Math.min(30, Math.max(1, Number(new URL(req.url, "http://localhost").searchParams.get("days")) || 7));
+      const roots = await listPerformanceRoots();
+      json(res, 200, { ok: true, handle: REQUIRED_X_HANDLE, ...performanceMetrics.performanceReport({ store: performanceStore, roots, days }) });
+    } catch (error) {
+      logEvent("performance_api_error", { error: error.message });
       json(res, 500, { ok: false, error: error.message });
     }
     return;
@@ -28688,8 +28884,11 @@ function startBackgroundWorkAfterBrowserCleanup() {
     if (gracefulServerShutdownStarted) return;
     commentReposts.run().catch(error => logEvent("comment_repost_tick_error", { error: error.message }));
   };
-  setTimeout(runCommentReposts, 6000);
-  setInterval(runCommentReposts, 30000);
+  // 2026-12-01 user "헛도는 타이머 3개 끄고": reposts are stopped since 11-03 (enabled=false), so the 30s tick only spun.
+  void runCommentReposts;
+  setTimeout(() => { runPerformanceCollect(); }, 45000);
+  setTimeout(() => { warmTerafabxGeminiPool().catch(() => null); }, 20000);
+  setInterval(() => { runPerformanceCollect(); }, 10 * 60 * 1000);
   storyLocalQueue.recover();
   const dispatchStories = () => {
     try {
@@ -28725,16 +28924,9 @@ function startBackgroundWorkAfterBrowserCleanup() {
     backfillDiscoveryCandidateGroups()
       .then(() => pruneDiscoveryReviewOutsideVideoStyle())
       .then(() => backfillDiscoveryTitleVoiceRewrites())
-      .then(() => recoverApprovedDiscoveryQueue())
-      .then(() => drainApprovedDiscoveryRows())
       .catch(() => {});
   }, 2500);
 
-  setTimeout(() => {
-    runDiscoveryScheduleRecovery({ source: "startup" }).catch((error) => {
-      logEvent("discovery_schedule_recovery_startup_error", { error: error.message });
-    });
-  }, 15_000);
 
   setTimeout(() => {
     runTerafabxCommentMonitor({ source: "startup" }).catch((error) => {
@@ -28831,19 +29023,11 @@ function startBackgroundWorkAfterBrowserCleanup() {
     });
   }, LOCAL_SCHEDULE_DISPATCH_INTERVAL_MS);
 
-  setInterval(() => {
-    drainApprovedDiscoveryRows().catch((error) => {
-      logEvent("discovery_group_drain_error", { error: error.message });
-    });
-  }, 60 * 1000);
+  // Group-approval drain (1 min) and discovery schedule recovery timers removed 2026-12-01
+  // (user "헛도는 타이머 3개 끄고"): no group approvals ever, recovery only re-skipped one failed row.
 
   // X schedule monitor timer removed (2026-11-05): its X 429s paused all comment writes for 30 min.
 
-  setInterval(() => {
-    runDiscoveryScheduleRecovery({ source: "timer" }).catch((error) => {
-      logEvent("discovery_schedule_recovery_tick_error", { error: error.message });
-    });
-  }, DISCOVERY_SCHEDULE_RECOVERY_INTERVAL_MS);
 
   setInterval(() => {
     runTerafabxCommentMonitor({ source: "timer" }).catch((error) => {

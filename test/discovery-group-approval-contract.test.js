@@ -104,14 +104,14 @@ test("source wiring for group approval data contract and classifier queue", () =
     source.indexOf("function startDiscoveryScanTimer"),
   );
   assert.match(startupBlock, /backfillDiscoveryCandidateGroups\(\)/);
-  assert.match(startupBlock, /recoverApprovedDiscoveryQueue\(\)/);
-  assert.match(startupBlock, /drainApprovedDiscoveryRows\(\)/);
+  // 2026-12-01 user "헛도는 타이머 3개 끄고": group-approval drain no longer runs at startup or on a timer.
+  assert.doesNotMatch(startupBlock, /drainApprovedDiscoveryRows\(\)/);
   assert.match(source, /DISCOVERY_SCAN_CHROME_PORT/);
   assert.match(source, /primeDiscoveryScanHeadlessSession\(\)/);
   assert.match(source, /newDiscoveryScanPage\(url\)/);
   assert.match(source, /headless: true/);
   assert.match(source, /"\/api\/discovery\/approve-group"/);
-  assert.match(source, /setInterval\(\(\) => \{\s*drainApprovedDiscoveryRows\(\)/);
+  assert.doesNotMatch(source, /setInterval\(\(\) => \{\s*drainApprovedDiscoveryRows\(\)/);
 });
 
 test("auto discovery stops after 24 newly saved review items", () => {

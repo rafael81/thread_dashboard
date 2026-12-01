@@ -111,12 +111,10 @@ test("dashboard removes the previous table synchronously when its view changes",
   assert.match(source, /onViewChange=\{changeView\}/);
 });
 
-test("automation dashboard exposes a dedicated cancellable own-post comment-heart control", () => {
+test("unused own-post comment-heart card is removed from the automation dashboard (2026-12-01)", () => {
   const source = fs.readFileSync(path.join(__dirname, "..", "dashboard", "src", "main.jsx"), "utf8");
-  assert.match(source, /<CardTitle>내 글 댓글 자동하트<\/CardTitle>/);
-  assert.match(source, /자동하트 OFF·즉시 중단/);
-  assert.match(source, /\/api\/terafabx\/own-post-heart/);
-  assert.match(source, /onOwnPostHeartAction/);
+  assert.doesNotMatch(source, /<CardTitle>내 글 댓글 자동하트<\/CardTitle>/);
+  assert.doesNotMatch(source, /작성된 댓글 검수 큐/);
 });
 
 test("legacy today-post reply controls and endpoint are removed", () => {
