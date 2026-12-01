@@ -225,7 +225,20 @@ test("first conversation 404 ignores that root for its coverage window and legac
   assert.equal(isTerafabxConversationRootUnavailableError(new Error("HTTP 429 code 1003")), false);
   assert.equal(isTerafabxConversationRootUnavailableError(new Error("temporary API failure")), false);
 
-  const unavailableRoots = markTerafabxOwnPostUnavailableRoot({}, rootUrl, api404, { now });
+  // 2026-11-29: an unconfirmed 404 (status API still shows the post) is only a soft 30-min backoff.
+  const softRoots = markTerafabxOwnPostUnavailableRoot({}, rootUrl, api404, { now });
+  assert.equal(softRoots[rootUrl].severity, "soft");
+  assert.equal(isTerafabxOwnPostRootUnavailable(softRoots, rootUrl, now), true);
+  assert.equal(isTerafabxOwnPostRootUnavailable(softRoots, rootUrl, now + 31 * 60 * 1000), false);
+  // Old unconfirmed hard rows (written by the previous policy) are downgraded to soft.
+  const legacyHard = normalizeTerafabxOwnPostUnavailableRoots({
+    [rootUrl]: { rootUrl, reason: "conversation_api_404", severity: "hard", failureCount: 1,
+      unavailableAt: new Date(now).toISOString(), retryAfter: new Date(now + 7 * 24 * 60 * 60 * 1000).toISOString() },
+  }, { now, includeInactive: true });
+  assert.equal(legacyHard[rootUrl].severity, "soft");
+  assert.equal(isTerafabxOwnPostRootUnavailable(legacyHard, rootUrl, now + 31 * 60 * 1000), false);
+
+  const unavailableRoots = markTerafabxOwnPostUnavailableRoot({}, rootUrl, api404, { now, confirmedMissing: true });
   assert.equal(unavailableRoots[rootUrl].reason, "conversation_api_404");
   assert.equal(unavailableRoots[rootUrl].severity, "hard");
   assert.equal(unavailableRoots[rootUrl].failureCount, 1);
@@ -591,10 +604,10 @@ test("reply-count refresh keeps a 404 root ignored instead of retrying its conve
       {},
       rootUrl,
       'Conversation API 댓글 수집 실패: HTTP 404: {"status":null,"thread":null,"replies":null,"author":null,"cursor":null,"code":404}',
-      { now: now - 40 * 60 * 1000 },
+      { now: now - 40 * 60 * 1000, confirmedMissing: true },
     ),
   };
-  // 404 forty minutes ago: root stays ignored.
+  // Confirmed-deleted 404 forty minutes ago: root stays ignored.
   const result = await runTerafabxReplyCountRefresh({
     now,
     staleMs: 0,

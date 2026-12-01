@@ -2857,20 +2857,46 @@ function assessTerafabxHomeVerifiedWriteQuality(record = {}) {
   });
 }
 
+// Independent ID/author cross-check source for comment targets. User 2026-11-29 "일본계정도 댓글 안달리네":
+// vxtwitter rate-limits this machine (HTTP 429, 5,695 retries/24h), which turned every check into an
+// "ID/작성자 불일치" rejection. Successful answers are cached per id, a 429 pauses vxtwitter for 10 min,
+// and while it is unavailable the fxtwitter v1 status API is used as the second source.
+const commentSourceAlternativeCache = new Map();
+let commentSourceVxtwitterCooldownUntil = 0;
+async function fetchCommentSourceAlternative(url, id) {
+  const cached = commentSourceAlternativeCache.get(String(id));
+  if (cached && Date.now() - cached.at < 30 * 60 * 1000) return cached.value;
+  let alternative = null;
+  for (let attempt = 0; attempt < 2 && Date.now() >= commentSourceVxtwitterCooldownUntil; attempt++) {
+    alternative = await requestExternalJson(`https://api.vxtwitter.com/Twitter/status/${encodeURIComponent(id)}`, 20000).catch(error => ({ error: error.message }));
+    if (String(alternative?.tweetID || "") === String(id)) {
+      commentSourceAlternativeCache.set(String(id), { at: Date.now(), value: alternative });
+      if (commentSourceAlternativeCache.size > 2000) commentSourceAlternativeCache.delete(commentSourceAlternativeCache.keys().next().value);
+      return alternative;
+    }
+    const got = String(alternative?.tweetID || alternative?.error || alternative?.message || "");
+    logEvent("terafabx_comment_source_alternative_retry", { targetUrl: url, id, attempt: attempt + 1, got: got.slice(0, 120) });
+    if (/\bHTTP 429\b/.test(got)) { commentSourceVxtwitterCooldownUntil = Date.now() + 10 * 60 * 1000; break; }
+    await new Promise(resolve => setTimeout(resolve, 1500 * (attempt + 1)));
+  }
+  const fx = await requestExternalJson(`${FXTWITTER_API_BASE.replace(/\/$/, "")}/status/${encodeURIComponent(id)}`, 20000).catch(error => ({ error: error.message }));
+  const tweet = fx?.tweet;
+  if (Number(fx?.code) === 200 && tweet?.id) {
+    const value = { tweetID: String(tweet.id), user_screen_name: String(tweet.author?.screen_name || ""),
+      text: typeof tweet.raw_text?.text === "string" ? tweet.raw_text.text : String(tweet.text || ""), provider: "fxtwitter-v1" };
+    logEvent("terafabx_comment_source_alternative_fallback", { targetUrl: url, id, provider: "fxtwitter-v1",
+      vxtwitterCooldownUntil: commentSourceVxtwitterCooldownUntil ? new Date(commentSourceVxtwitterCooldownUntil).toISOString() : null });
+    return value;
+  }
+  return alternative || { error: String(fx?.error || fx?.message || "alternative source unavailable") };
+}
+
 // Original media are collected before generation and independently checked again before X writes.
 async function fetchCommentSourceStatus(url) {
   const id = parseXStatusUrl(url)?.id;
   const data = await requestExternalJson(`${FXTWITTER_API_BASE.replace(/\/$/, "")}/2/status/${id}?about_account=1`, 20000);
   if (Number(data?.code) !== 200 || !data.status?.id) throw new Error(data?.message || "댓글 원문 확보 실패");
-  // vxtwitter occasionally answers with an error body (no tweetID); retry before
-  // treating it as an ID/author mismatch, which discards the reply.
-  let alternative = null;
-  for (let attempt = 0; attempt < 3; attempt++) {
-    alternative = await requestExternalJson(`https://api.vxtwitter.com/Twitter/status/${encodeURIComponent(id)}`, 20000).catch(error => ({ error: error.message }));
-    if (String(alternative?.tweetID || "") === String(id)) break;
-    logEvent("terafabx_comment_source_alternative_retry", { targetUrl: url, id, attempt: attempt + 1, got: String(alternative?.tweetID || alternative?.error || alternative?.message || "").slice(0, 120) });
-    await new Promise(resolve => setTimeout(resolve, 1500 * (attempt + 1)));
-  }
+  const alternative = await fetchCommentSourceAlternative(url, id);
   const verified = commentMedia.reconcileSourceText(data.status, alternative);
   if (verified.comment_text_verification.extended) logEvent("terafabx_comment_source_text_extended", { targetUrl: url, id, verification: verified.comment_text_verification });
   return verified;
@@ -9418,9 +9444,15 @@ function normalizeTerafabxOwnPostUnavailableRoots(value = {}, options = {}) {
     // Drop legacy hard tombstones that predate soft-backoff policy.
     const hasPolicyFields = Boolean(rawEntry?.severity && rawEntry?.retryAfter);
     if (!hasPolicyFields) continue;
-    const severity = String(rawEntry.severity) === "hard" ? "hard" : "soft";
+    const confirmedMissing = rawEntry?.confirmedMissing === true;
+    // User 2026-11-29 "과즙루피 내글 대댓글 왜 안달리냐": the conversation worker 404s live posts during
+    // outages, so only a 404 confirmed by the status API is a hard (7-day) quarantine.
+    const severity = String(rawEntry.severity) === "hard" && confirmedMissing ? "hard" : "soft";
     const failureCount = Math.max(1, Number(rawEntry.failureCount || 1));
-    const retryAfter = String(rawEntry.retryAfter || "");
+    const rawRetryAfter = String(rawEntry.retryAfter || "");
+    const retryAfter = severity === "soft" && String(rawEntry.severity) === "hard"
+      ? new Date(Math.min(Date.parse(rawRetryAfter) || Infinity, unavailableAtMs + TERAFABX_OWN_POST_CONVERSATION_SOFT_BACKOFF_MS)).toISOString()
+      : rawRetryAfter;
     const entry = {
       rootUrl: url,
       reason: String(rawEntry?.reason || "conversation_api_404"),
@@ -9429,6 +9461,7 @@ function normalizeTerafabxOwnPostUnavailableRoots(value = {}, options = {}) {
       unavailableAt,
       retryAfter,
       lastError: String(rawEntry?.lastError || "").slice(0, 500),
+      ...(confirmedMissing ? { confirmedMissing: true } : {}),
     };
     if (!includeInactive && !terafabxOwnPostUnavailableEntryActive(entry, now)) continue;
     // Absolute safety cap so stale hard rows never linger beyond the old TTL.
@@ -9504,7 +9537,8 @@ function markTerafabxOwnPostUnavailableRoot(value = {}, rootUrl = "", error = ""
     ? Math.max(0, Number(previousRaw.failureCount || 0))
     : 0;
   const failureCount = previousCount + 1;
-  const severity = failureCount >= TERAFABX_OWN_POST_CONVERSATION_HARD_AFTER_FAILURES ? "hard" : "soft";
+  const confirmedMissing = options.confirmedMissing === true;
+  const severity = confirmedMissing && failureCount >= TERAFABX_OWN_POST_CONVERSATION_HARD_AFTER_FAILURES ? "hard" : "soft";
   const backoffMs = severity === "hard"
     ? TERAFABX_OWN_POST_CONVERSATION_HARD_TTL_MS
     : TERAFABX_OWN_POST_CONVERSATION_SOFT_BACKOFF_MS;
@@ -9518,9 +9552,22 @@ function markTerafabxOwnPostUnavailableRoot(value = {}, rootUrl = "", error = ""
       unavailableAt: new Date(now).toISOString(),
       retryAfter: new Date(now + backoffMs).toISOString(),
       lastError: String(error?.message || error || "").slice(0, 500),
+      ...(confirmedMissing ? { confirmedMissing: true } : {}),
     },
   };
   return normalizeTerafabxOwnPostUnavailableRoots(next, { now, includeInactive: true });
+}
+
+// True only when the public status API also says the root is gone (deleted). Network errors → false.
+async function confirmTerafabxOwnPostRootMissing(rootUrl = "") {
+  const parsed = parseXStatusUrl(normalizeXStatusUrl(rootUrl));
+  if (!parsed?.id) return false;
+  try {
+    const data = await requestExternalJson(`${FXTWITTER_API_BASE.replace(/\/$/, "")}/status/${encodeURIComponent(parsed.id)}`, 8000);
+    return Number(data?.code) === 404 || (!data?.tweet && /not.?found/i.test(String(data?.message || "")));
+  } catch (error) {
+    return /\bHTTP 404\b/.test(String(error?.message || ""));
+  }
 }
 
 function clearTerafabxOwnPostUnavailableRoot(value = {}, rootUrl = "", options = {}) {
@@ -10736,7 +10783,7 @@ async function runTerafabxReplyCountRefresh(options = {}) {
           unavailableRoots,
           result.target.url,
           result.error,
-          { now },
+          { now, confirmedMissing: await confirmTerafabxOwnPostRootMissing(result.target.url) },
         );
         logEvent("terafabx_reply_count_refresh_root_unavailable", {
           rootUrl: result.target.url,
@@ -16648,7 +16695,7 @@ async function runTerafabxOwnPostFullCoverageCycle(options = {}) {
             unavailableRoots,
             root.url,
             error,
-            { now },
+            { now, confirmedMissing: await confirmTerafabxOwnPostRootMissing(root.url) },
           );
           const block = unavailableRoots[root.url] || {};
           // Soft backoff keeps the root retryable after retryAfter.

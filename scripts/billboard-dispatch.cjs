@@ -16,6 +16,26 @@ const read = f => JSON.parse(fs.readFileSync(f, "utf8"));
 const kstDate = ms => new Date(ms + 9 * 3600e3).toISOString().slice(0, 10);
 const idOf = u => (String(u || "").match(/\/status\/(\d+)/) || [])[1];
 const logFile = path.join(base, "billboard/dispatch.log");
+// The "2nd post" of a story = its first self-reply (reply_01), where the chain links are placed.
+function storyFilesDone(r) {
+  const dir = r.storyDir && path.join(root, r.storyDir);
+  if (!dir || !fs.existsSync(dir)) return null;
+  const replies = fs.readdirSync(dir).filter(f => /^reply_\d{2}\.txt$/.test(f)).length;
+  const receipts = fs.readdirSync(dir).filter(f => f === "reply-receipt.json" || /^reply-receipt-\d{2}\.json$/.test(f)).length;
+  return { dir, replies, receipts };
+}
+function secondPostUrl(r) {
+  if (Array.isArray(r.replyUrls) && r.replyUrls[0]) return r.replyUrls[0];
+  const f = storyFilesDone(r);
+  if (!f || !fs.existsSync(path.join(f.dir, "reply-receipt.json"))) return null;
+  try { return read(path.join(f.dir, "reply-receipt.json")).url || null; } catch { return null; }
+}
+// X snowflake id -> creation time (ms). Used to age billboards out without another fetch.
+const createdMs = id => { try { return Number((BigInt(id) >> 22n) + 1288834974657n); } catch { return 0; } };
+// 2026-11-27 user "72시간 지난 광고판은 빼도록 고쳐줘 … 과즙루피 계정도 동일하게": a billboard must itself be
+// at most lookbackHours (72h) old; older ones are dropped even if they still have the most views.
+const lookbackMs = policy => (policy?.autoBillboards?.lookbackHours ?? 72) * 3600e3;
+const freshBillboards = (policy, now) => (policy.billboards || []).filter(u => now - createdMs(idOf(u)) <= lookbackMs(policy));
 const log = data => { fs.mkdirSync(path.dirname(logFile), { recursive: true }); fs.appendFileSync(logFile, JSON.stringify({ at: new Date().toISOString(), ...data }) + "\n"); };
 
 // Auto billboards (user 2026-11-26 "새로 뜬글을 목록에 자동으로 넣어서 광고판으로 써"): at most once per
@@ -39,10 +59,11 @@ async function refreshBillboards(now = Date.now()) {
   if (state.checkedAt && now - Date.parse(state.checkedAt) < (auto.refreshMinutes ?? 60) * 60e3) return { skipped: "fresh" };
   const handle = String(policy.handle).toLowerCase();
   const history = read(path.join(root, "mirror-history.json"));
-  const ids = new Set(policy.billboards.map(idOf).filter(Boolean));
+  const ids = new Set();
   for (const r of history) {
     const id = idOf(r.postUrl);
     if (!id || r.status !== "posted" || !String(r.postUrl).toLowerCase().includes(`/${handle}/status/`)) continue;
+    if (!secondPostUrl(r)) continue; // 2026-11-27 chain mode: a hit must have a 2nd post (first self-reply)
     if (now - Date.parse(r.completedAt || r.postedAt || 0) <= (auto.lookbackHours ?? 72) * 3600e3) ids.add(id);
   }
   const list = [...ids]; let failed = 0;
@@ -57,18 +78,19 @@ async function refreshBillboards(now = Date.now()) {
   }
   const maxAge = Math.max(auto.lookbackHours ?? 72, 24 * 30) * 3600e3; // forget stale non-billboard rows
   for (const [id, v] of Object.entries(state.views)) if (!ids.has(id) && now - Date.parse(v.checkedAt) > maxAge) delete state.views[id];
-  const ranked = [...ids].filter(id => (state.views[id]?.views ?? 0) >= (auto.minViews ?? 300000))
+  const ranked = [...ids].filter(id => now - createdMs(id) <= lookbackMs(policy))
+    .filter(id => state.views[id] && state.views[id].views >= (auto.minViews ?? 0))
     .sort((a, b) => state.views[b].views - state.views[a].views).slice(0, auto.maxBillboards ?? 5);
   state.checkedAt = new Date(now).toISOString(); state.checked = list.length; state.failed = failed;
   fs.mkdirSync(path.dirname(autoStateFile), { recursive: true });
   fs.writeFileSync(autoStateFile + ".tmp", JSON.stringify(state, null, 2) + "\n"); fs.renameSync(autoStateFile + ".tmp", autoStateFile);
-  if (!ranked.length) return { skipped: "no_ranked", checked: list.length, failed };
-  const next = ranked.map(id => `https://x.com/${policy.handle}/status/${id}`);
+  // Fetch failures with an empty ranking keep the still-fresh previous billboards; aged-out ones are always removed.
+  const next = ranked.length || !failed ? ranked.map(id => `https://x.com/${policy.handle}/status/${id}`) : freshBillboards(policy, now);
   const before = policy.billboards;
   if (next.join() === before.join()) return { unchanged: true, checked: list.length, failed };
   const latest = read(policyFile); // re-read right before writing
   latest.billboardPolicy = { ...latest.billboardPolicy, billboards: next, billboardsUpdatedAt: new Date(now).toISOString(),
-    billboardsChosenBy: `auto: top ${auto.maxBillboards ?? 5} by fxtwitter views >= ${auto.minViews ?? 300000} (own roots last ${auto.lookbackHours ?? 72}h + previous billboards)` };
+    billboardsChosenBy: `auto: top ${auto.maxBillboards ?? 5} by fxtwitter views (own roots posted in the last ${auto.lookbackHours ?? 72}h only)` };
   fs.writeFileSync(policyFile + ".tmp", JSON.stringify(latest, null, 2) + "\n"); fs.renameSync(policyFile + ".tmp", policyFile);
   const added = next.filter(u => !before.includes(u)), removed = before.filter(u => !next.includes(u));
   log({ autoBillboards: next.map(u => ({ url: u, views: state.views[idOf(u)]?.views })), added, removed, checked: list.length, failed });
@@ -80,50 +102,64 @@ async function run(now = Date.now()) {
   return main(Date.now());
 }
 
+// 2026-11-27 user "두 계정 모두 그 방식으로 바꿔줘" (@b4s7s3 chain, replaces the root-level billboard quotes):
+// when a new daily-ten story has finished its whole reply chain, post exactly TWO link-only replies (X renders a
+// quote card), both under a story's 2nd post (its first self-reply), never under a root:
+//   chain: under the 2nd post of the story posted right before it (reader finishes A -> sees B)
+//   hit:   under the 2nd post of the most-viewed story of the last 72h (policy.billboards, first one that is not
+//          the new story or the chain parent)
+// Community/info posts are not stories and are not linked. Ledger entries carry kind chain|hit; targets quoted
+// under the old root-level scheme are not quoted again. Every due target is handled per run.
 function main(now = Date.now()) {
   const policy = read(policyFile).billboardPolicy;
   if (!policy?.enabled) return { skipped: "disabled" };
   const ledgerFile = path.join(base, "billboard/ledger.json");
   const ledger = fs.existsSync(ledgerFile) ? read(ledgerFile) : { entries: [] };
-  const today = kstDate(now);
-  const todays = ledger.entries.filter(e => kstDate(Date.parse(e.at)) === today);
-  if (todays.length >= (policy.maxPerDay ?? 5)) return { skipped: "daily_cap", count: todays.length };
-  const last = ledger.entries.map(e => Date.parse(e.at)).sort((a, b) => b - a)[0];
-  if (last && now - last < (policy.minGapMinutes ?? 120) * 60e3) return { skipped: "gap" };
-
-  const billboardIds = new Set(policy.billboards.map(idOf));
-  const done = new Set(ledger.entries.map(e => e.targetId));
+  const handlePath = `/${String(policy.handle).toLowerCase()}/status/`;
+  const history = read(path.join(root, "mirror-history.json"));
   const lineup = read(path.join(base, "daily-ten/lineup.json")).items || [];
   const genreOf = new Map(lineup.map(i => [i.key, i.genre]));
-  const history = read(path.join(root, "mirror-history.json"));
-  const candidates = history.filter(r => {
-    if (r.status !== "posted" || !String(r.canonicalUrl || "").startsWith("daily-ten:")) return false;
-    const id = idOf(r.postUrl); if (!id || done.has(id) || billboardIds.has(id)) return false;
-    const age = now - Date.parse(r.completedAt);
-    if (!(age >= (policy.minTargetAgeMinutes ?? 10) * 60e3 && age <= (policy.maxTargetAgeMinutes ?? 180) * 60e3)) return false;
-    if (policy.genres && !policy.genres.includes(genreOf.get(r.canonicalUrl))) return false;
-    const dir = r.storyDir && path.join(root, r.storyDir);
-    if (!dir || !fs.existsSync(path.join(dir, "reply-receipt.json"))) return false; // story reply must be done first
-    if (fs.existsSync(path.join(base, "billboard", kstDate(Date.parse(r.completedAt)), id, "billboard-intent.json"))) return false;
-    return true;
-  }).sort((a, b) => Date.parse(b.completedAt) - Date.parse(a.completedAt));
-  const target = candidates[0];
-  if (!target) return { skipped: "no_target" };
-  const uses = new Map(policy.billboards.map(u => [u, todays.filter(e => e.billboardUrl === u).length]));
-  const billboard = [...uses.entries()].sort((a, b) => a[1] - b[1])[0][0];
-  const targetId = idOf(target.postUrl);
-  const recordDir = path.join(base, "billboard", kstDate(Date.parse(target.completedAt)), targetId);
-  const result = spawnSync(process.execPath, [TOOL, root, policy.handle, billboard, target.postUrl, recordDir], { cwd: root, encoding: "utf8", timeout: 240000 });
-  const receiptFile = path.join(recordDir, "billboard-receipt.json");
-  if (result.status !== 0 || !fs.existsSync(receiptFile)) {
-    log({ key: target.canonicalUrl, billboard, error: (result.stderr || "").slice(-600), stdout: (result.stdout || "").slice(-300) });
-    return { error: true };
+  const stories = history.filter(r => r.status === "posted" && String(r.canonicalUrl || "").startsWith("daily-ten:")
+    && String(r.postUrl || "").toLowerCase().includes(handlePath) && idOf(r.postUrl))
+    .sort((a, b) => Date.parse(a.completedAt) - Date.parse(b.completedAt));
+  const finished = r => { const f = storyFilesDone(r); return Boolean(f && f.replies > 0 && f.receipts >= f.replies && secondPostUrl(r)); };
+  const legacyDone = new Set(ledger.entries.filter(e => !e.kind).map(e => e.targetId));
+  const doneKind = new Set(ledger.entries.filter(e => e.kind).map(e => `${e.targetId}:${e.kind}`));
+  const byId = new Map(stories.map(r => [idOf(r.postUrl), r]));
+  const results = [];
+  for (const target of stories) {
+    const targetId = idOf(target.postUrl);
+    const age = now - Date.parse(target.completedAt);
+    if (!(age >= (policy.minTargetAgeMinutes ?? 10) * 60e3 && age <= (policy.maxTargetAgeMinutes ?? 180) * 60e3)) continue;
+    if (legacyDone.has(targetId) || !finished(target)) continue;
+    if (policy.genres && !policy.genres.includes(genreOf.get(target.canonicalUrl))) continue;
+    const prev = stories.filter(r => Date.parse(r.completedAt) < Date.parse(target.completedAt) && finished(r)).pop();
+    const hitStory = (policy.billboards || []).map(u => byId.get(idOf(u)) || history.find(r => idOf(r.postUrl) === idOf(u)))
+      .filter(r => r && secondPostUrl(r) && now - createdMs(idOf(r.postUrl)) <= lookbackMs(policy))
+      .find(r => idOf(r.postUrl) !== targetId && r !== prev);
+    const plan = [["chain", prev], ["hit", hitStory]];
+    for (const [kind, parentStory] of plan) {
+      if (!parentStory || doneKind.has(`${targetId}:${kind}`)) continue;
+      const parentUrl = secondPostUrl(parentStory);
+      const recordDir = path.join(base, "billboard", kstDate(Date.parse(target.completedAt)), targetId, kind);
+      if (fs.existsSync(path.join(recordDir, "billboard-intent.json"))) continue; // unconfirmed: reconcile on X first
+      if (process.env.BILLBOARD_DRY_RUN) { results.push({ dry: true, key: target.canonicalUrl, kind, parentStory: parentStory.canonicalUrl, parent: parentUrl, target: target.postUrl }); continue; }
+      const result = spawnSync(process.execPath, [TOOL, root, policy.handle, parentUrl, target.postUrl, recordDir], { cwd: root, encoding: "utf8", timeout: 240000 });
+      const receiptFile = path.join(recordDir, "billboard-receipt.json");
+      if (result.status !== 0 || !fs.existsSync(receiptFile)) {
+        log({ key: target.canonicalUrl, kind, parent: parentUrl, error: (result.stderr || "").slice(-600), stdout: (result.stdout || "").slice(-300) });
+        results.push({ key: target.canonicalUrl, kind, error: true });
+        continue;
+      }
+      const receipt = read(receiptFile);
+      ledger.entries.push({ at: receipt.verifiedAt, key: target.canonicalUrl, targetId, kind, parentStory: parentStory.canonicalUrl, billboardUrl: parentUrl, replyUrl: receipt.url, quoteRendered: receipt.quoteRendered });
+      doneKind.add(`${targetId}:${kind}`);
+      fs.writeFileSync(ledgerFile + ".tmp", JSON.stringify(ledger, null, 2) + "\n"); fs.renameSync(ledgerFile + ".tmp", ledgerFile);
+      log({ key: target.canonicalUrl, kind, parentStory: parentStory.canonicalUrl, parent: parentUrl, posted: receipt.url, quoteRendered: receipt.quoteRendered });
+      results.push({ key: target.canonicalUrl, kind, posted: receipt.url });
+    }
   }
-  const receipt = read(receiptFile);
-  ledger.entries.push({ at: receipt.verifiedAt, key: target.canonicalUrl, targetId, billboardUrl: billboard, replyUrl: receipt.url, quoteRendered: receipt.quoteRendered });
-  fs.writeFileSync(ledgerFile + ".tmp", JSON.stringify(ledger, null, 2) + "\n"); fs.renameSync(ledgerFile + ".tmp", ledgerFile);
-  log({ key: target.canonicalUrl, billboard, posted: receipt.url, quoteRendered: receipt.quoteRendered });
-  return { posted: receipt.url };
+  return results.length ? { results } : { skipped: "no_target" };
 }
 module.exports = { main, run, refreshBillboards };
 if (require.main === module) {
