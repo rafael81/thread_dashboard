@@ -25,6 +25,7 @@ const { COMMENT_SPEECH_VERSION, commentSpeechRules, commentSpeechJudgeRules, rec
 const xAccountIdentity = require("./lib/x-account-identity");
 const contentLanguage = require("./lib/content-language");
 const serviceStatus = require("./lib/service-status");
+const cloudflareUsage = require("./lib/cloudflare-usage");
 const performanceMetrics = require("./lib/performance-metrics");
 const {
   isHomeVerifiedUpstreamPath,
@@ -9519,6 +9520,46 @@ function latestLiveOwnPostId(state = loadTerafabxState(), now = Date.now()) {
     .sort((a, b) => (BigInt(b) > BigInt(a) ? 1 : -1));
   return ids[0] || "";
 }
+// Cloudflare Workers usage vs. plan allowance (user 2026-12-01: 과금 전에 임계치 확인). 10-min cache; an hourly
+// background check logs cloudflare_usage_threshold whenever the current or projected level changes to warn+.
+let cloudflareUsageCache = null;
+let cloudflareUsageInflight = null;
+let cloudflareUsageLastAlertKey = "";
+async function getCloudflareUsage({ force = false } = {}) {
+  const now = Date.now();
+  if (!force && cloudflareUsageCache && now - cloudflareUsageCache.at < 10 * 60_000) return cloudflareUsageCache.value;
+  if (cloudflareUsageInflight) return cloudflareUsageInflight;
+  cloudflareUsageInflight = (async () => {
+    let value;
+    try {
+      value = await cloudflareUsage.fetchCloudflareUsage({ now });
+    } catch (error) {
+      value = { ok: false, checkedAt: new Date(now).toISOString(), error: String(error?.message || error).slice(0, 300) };
+      logEvent("cloudflare_usage_error", { error: value.error });
+    }
+    // Keep the last good numbers visible when a refresh fails.
+    if (!value.ok && cloudflareUsageCache?.value?.ok) value = { ...cloudflareUsageCache.value, stale: true, error: value.error };
+    cloudflareUsageCache = { at: now, value };
+    if (value.ok && !value.stale) {
+      const key = `${value.period?.start}|${value.level}|${value.projectedLevel}`;
+      if ((value.level !== "ok" || value.projectedLevel !== "ok") && key !== cloudflareUsageLastAlertKey) {
+        logEvent("cloudflare_usage_threshold", {
+          level: value.level,
+          projectedLevel: value.projectedLevel,
+          requestsRatio: Number(value.requests.ratio.toFixed(4)),
+          cpuRatio: Number(value.cpuMs.ratio.toFixed(4)),
+          projectedRequestsRatio: Number(value.requests.projectedRatio.toFixed(4)),
+          projectedCpuRatio: Number(value.cpuMs.projectedRatio.toFixed(4)),
+          projectedOverageUsd: Number(value.projectedOverageUsd.toFixed(2)),
+        });
+      }
+      cloudflareUsageLastAlertKey = key;
+    }
+    return value;
+  })().finally(() => { cloudflareUsageInflight = null; });
+  return cloudflareUsageInflight;
+}
+
 async function getExternalServiceStatus({ force = false } = {}) {
   const now = Date.now();
   if (!force && externalServiceStatusCache && now - externalServiceStatusCache.at < 30_000) return externalServiceStatusCache.value;
@@ -9542,6 +9583,8 @@ async function getExternalServiceStatus({ force = false } = {}) {
     const data = await requestExternalJson(`http://127.0.0.1:${CHROME_PORT}/json/version`, 4000);
     return { target: `Chrome ${CHROME_PORT}`, browser: data?.Browser || null };
   }, 5000).then((probe) => { probes.x = probe; }));
+  let cloudflare = null;
+  probeJobs.push(getCloudflareUsage({ force }).then((value) => { cloudflare = value; }, (error) => { cloudflare = { ok: false, error: String(error?.message || error) }; }));
   await Promise.all(probeJobs);
   const events = serviceStatus.readRecentEvents(LOG_PATH, { sinceMs: now - 6 * 60 * 60 * 1000 });
   const unavailable = normalizeTerafabxOwnPostUnavailableRoots(state.ownPostUnavailableRoots, { now });
@@ -9554,6 +9597,7 @@ async function getExternalServiceStatus({ force = false } = {}) {
     },
   });
   value.account = REQUIRED_X_HANDLE;
+  value.cloudflare = cloudflare;
   externalServiceStatusCache = { at: now, value };
   return value;
 }
@@ -28889,6 +28933,9 @@ function startBackgroundWorkAfterBrowserCleanup() {
   setTimeout(() => { runPerformanceCollect(); }, 45000);
   setTimeout(() => { warmTerafabxGeminiPool().catch(() => null); }, 20000);
   setInterval(() => { runPerformanceCollect(); }, 10 * 60 * 1000);
+  // Cloudflare usage threshold check (logs cloudflare_usage_threshold on level change).
+  setTimeout(() => { getCloudflareUsage({ force: true }).catch(() => {}); }, 60000);
+  setInterval(() => { getCloudflareUsage({ force: true }).catch(() => {}); }, 60 * 60 * 1000);
   storyLocalQueue.recover();
   const dispatchStories = () => {
     try {

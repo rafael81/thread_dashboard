@@ -1101,7 +1101,7 @@ function Dashboard() {
         <SidebarInset>
           <SiteHeader
             title={view === "performance" ? "성과" : view === "service-status" ? "외부 서비스 상태" : view === "automation" ? "자동화 운영" : view === "home-verified" ? "파란체크 자동댓글" : ["discovered", "scheduled", "posted"].includes(view) ? "편성" : "Threads 발굴 대시보드"}
-            subtitle={view === "performance" ? "내 글 조회·반응 · 팔로워 추이 · 시리즈별 성과" : ["discovered", "scheduled", "posted"].includes(view) ? "편성 · 발굴됨 / 게시예정 / 게시됨" : view === "service-status" ? "fxtwitter · 댓글 수집 API · Gemini · Claude · Grok · X 호출 상태" : view === "automation" ? "실시간 파이프라인 · 자동댓글 기록 · 병목 상태" : view === "home-verified" ? "개인 파란체크 원글 자동댓글 · 대기 큐 · 게시 타임라인" : "좋아요 1000+ · 미디어 포함 · X 수동 검토/예약 워크플로우"}
+            subtitle={view === "performance" ? "내 글 조회·반응 · 팔로워 추이 · 시리즈별 성과" : ["discovered", "scheduled", "posted"].includes(view) ? "편성 · 발굴됨 / 게시예정 / 게시됨" : view === "service-status" ? "Cloudflare 사용량 · fxtwitter · 댓글 수집 API · Gemini · Claude · Grok · X 호출 상태" : view === "automation" ? "실시간 파이프라인 · 자동댓글 기록 · 병목 상태" : view === "home-verified" ? "개인 파란체크 원글 자동댓글 · 대기 큐 · 게시 타임라인" : "좋아요 1000+ · 미디어 포함 · X 수동 검토/예약 워크플로우"}
             autoRefresh={autoRefresh}
             busy={controlsBusy}
             onRefresh={() => runAction("refresh-data", () => load(view), "새로고침 완료")}
