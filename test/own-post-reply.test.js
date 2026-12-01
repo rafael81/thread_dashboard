@@ -1057,6 +1057,31 @@ test("own-post reply candidates exclude own affiliate comments, nested replies, 
   assert.equal(result.nestedCount, 2);
 });
 
+test("own-post comments that repeatedly failed the pre-post check are skipped for 7 days", () => {
+  const now = Date.now();
+  const recent = new Date(now - 60 * 1000).toISOString();
+  const old = new Date(now - 8 * 24 * 60 * 60 * 1000).toISOString();
+  const result = classifyTerafabxOwnPostReplies({
+    rootUrl,
+    requiredHandle: "terafabXai",
+    tweets: [
+      { id: "201", url: "https://x.com/erin/status/201", authorHandle: "erin", text: "맞아요ㅋㅋ", replyingToStatus: "100" },
+      { id: "202", url: "https://x.com/frank/status/202", authorHandle: "frank", text: "ㅋㅋ 공감", replyingToStatus: "100" },
+      { id: "203", url: "https://x.com/gina/status/203", authorHandle: "gina", text: "재밌어요", replyingToStatus: "100" },
+    ],
+    state: {
+      ownPostReplyQualityRejects: {
+        201: { count: 3, lastAt: recent },
+        202: { count: 1, lastAt: recent },
+        203: { count: 5, lastAt: old },
+      },
+    },
+  });
+
+  assert.deepEqual(result.qualityBlocked.map((item) => item.id), ["201"]);
+  assert.deepEqual(result.candidates.map((item) => item.id), ["202", "203"]);
+});
+
 test("generic comment history also prevents a duplicate own-post reply", () => {
   const result = classifyTerafabxOwnPostReplies({
     rootUrl,

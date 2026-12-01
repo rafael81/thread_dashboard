@@ -3150,7 +3150,10 @@ async function collectAndPrepareCommentMedia(target, options = {}) {
     baseDir: path.join(__dirname, ".data", "comment-media-context"),
     fetchStatus: options.fetchStatus || fetchCommentSourceStatus,
     probe: file => { const probe = probeLocalMediaStreams(file); if (!probe.ok || !probe.hasVideo) throw new Error("동영상 재생 컨테이너 검증 실패"); return probe; },
-    continuations: commentSourceContinuations(target.rootPostUrl || (parseXStatusUrl(target.url)?.handle.toLowerCase() === REQUIRED_X_HANDLE ? target.url : "")),
+    continuations: [
+      ...commentSourceContinuations(target.rootPostUrl || (parseXStatusUrl(target.url)?.handle.toLowerCase() === REQUIRED_X_HANDLE ? target.url : "")),
+      ...(Array.isArray(target.chainContinuations) ? target.chainContinuations : []),
+    ],
   });
   target.mediaReview = review;
   if (commentMedia.otherAuthorVideoExcluded(target, review, REQUIRED_X_HANDLE)) {
@@ -3209,6 +3212,27 @@ function cleanupCommentMediaForTarget(targetUrl) {
     try { const review = JSON.parse(fs.readFileSync(file, "utf8")); if (normalizeXStatusUrl(review.targetUrl) === normalizeXStatusUrl(targetUrl)) commentMedia.cleanup(review); } catch {}
   }
 }
+// Ancestors of a status up to the conversation root (oldest first). Returns { root, middle } or null.
+async function terafabxConversationAncestors(status, maxDepth = 8) {
+  const rows = [];
+  let current = status;
+  for (let depth = 0; depth < maxDepth; depth += 1) {
+    const id = current?.replying_to?.status || current?.replying_to_status;
+    const handle = current?.replying_to?.screen_name || (typeof current?.replying_to === "string" ? current.replying_to : "");
+    if (!id) {
+      if (!rows.length) return null;
+      const [root, ...rest] = rows;
+      return { root, middle: rest };
+    }
+    if (!handle) return null;
+    const url = `https://x.com/${String(handle).toLowerCase()}/status/${id}`;
+    current = await fetchCommentSourceStatus(url);
+    if (String(current?.id) !== String(id)) return null;
+    const author = String(current.author?.screen_name || handle).toLowerCase();
+    rows.unshift({ url: `https://x.com/${author}/status/${id}`, handle: author, text: normalizeFxTwitterV2Status(current).text });
+  }
+  return null;
+}
 async function verifyCommentMediaBeforePublication(targetUrl, reply, options = {}) {
   const status = await fetchCommentSourceStatus(targetUrl);
   const target = { url: normalizeXStatusUrl(targetUrl), targetId: String(status.id), targetText: normalizeFxTwitterV2Status(status).text, kind: options.xResourceKind === "homeVerified" ? "home_verified_original" : undefined };
@@ -3219,6 +3243,21 @@ async function verifyCommentMediaBeforePublication(targetUrl, reply, options = {
   if (parentId && String(parentHandle).toLowerCase() === REQUIRED_X_HANDLE) {
     target.rootPostUrl = `https://x.com/${REQUIRED_X_HANDLE}/status/${parentId}`;
     target.rootPostText = normalizeFxTwitterV2Status(await fetchCommentSourceStatus(target.rootPostUrl)).text;
+  }
+  // 2026-12-01 (user "둘 다 고쳐"): a comment under one of our chain replies only saw that one reply,
+  // not the story, so drafts grounded in the story failed source_grounded (108x on one comment).
+  // Walk up to the conversation root; when it is our post, judge against the story root + the chain.
+  if (parentId) {
+    const chain = await terafabxConversationAncestors(status).catch((error) => {
+      logEvent("terafabx_comment_prepost_chain_error", { targetUrl, error: String(error.message).slice(0, 200) });
+      return null;
+    });
+    if (chain?.root && chain.root.handle === REQUIRED_X_HANDLE && chain.root.url !== target.rootPostUrl) {
+      target.rootPostUrl = chain.root.url;
+      target.rootPostText = chain.root.text;
+      target.chainContinuations = chain.middle.map((row) => row.url);
+      logEvent("terafabx_comment_prepost_chain_root", { targetUrl, rootPostUrl: target.rootPostUrl, depth: chain.middle.length + 1 });
+    }
   }
   target.recentReplyTexts = recentCommentSpeech(loadTerafabxState().commentHistory, { targetUrl: target.url });
   if (options.manual !== true) target.commentSpeechVersion = COMMENT_SPEECH_VERSION;
@@ -9200,6 +9239,8 @@ function classifyTerafabxOwnPostReplies({ rootUrl, tweets = [], state = {}, requ
     const author = String(record.targetAuthor || parseXStatusUrl(record.targetUrl || "")?.handle || "").toLowerCase();
     if (author) repliesPerAuthor.set(author, (repliesPerAuthor.get(author) || 0) + 1);
   }
+  const qualityBlockedIds = terafabxOwnPostReplyQualityBlockedIds(state);
+  const qualityBlocked = thirdPartyDirectReplies.filter((tweet) => qualityBlockedIds.has(String(tweet?.id || "")));
   const capped = (tweet) => anchorIds.length > 0
     && (repliesPerAuthor.get(String(tweet?.authorHandle || "").toLowerCase()) || 0) >= OWN_REPLY_PER_AUTHOR_PER_ROOT;
   const candidates = thirdPartyDirectReplies.filter((tweet) => (
@@ -9207,6 +9248,7 @@ function classifyTerafabxOwnPostReplies({ rootUrl, tweets = [], state = {}, requ
     && !capped(tweet)
     && (cleanSocialText(tweet.text || "") || isTerafabxImageOnlyReply(tweet) || isTerafabxGifOnlyReply(tweet))
     && !repliedTargetIds.has(String(tweet.id))
+    && !qualityBlockedIds.has(String(tweet.id))
     && !TERAFABX_COMMENT_TARGET_BANNED_RE.test(String(tweet.text || ""))
     && !isTerafabxOwnPostSpamReply(tweet)
     && (!verifiedOnly || tweet.authorVerified === true)
@@ -9220,6 +9262,7 @@ function classifyTerafabxOwnPostReplies({ rootUrl, tweets = [], state = {}, requ
     banned,
     advertisements,
     unverified,
+    qualityBlocked,
     nestedCount: tweets.filter((tweet) => tweet?.replyingToStatus && !anchors.has(String(tweet.replyingToStatus))).length,
     repliedTargetIds: Array.from(repliedTargetIds),
   };
@@ -10462,6 +10505,40 @@ function ignoreTerafabxReplyAnchor(anchorId, rootUrl = "", error = "", now = Dat
   if (!/^\d+$/.test(id)) return;
   const next = { ...terafabxIgnoredReplyAnchors(now), [id]: { rootUrl, ignoredAt: new Date(now).toISOString(), lastError: String(error).slice(0, 300) } };
   saveTerafabxState({ ownPostIgnoredReplyAnchors: next });
+}
+
+// 2026-12-01 (user "둘 다 고쳐"): a comment whose reply keeps failing the pre-post check was removed from the
+// write queue but rediscovered on the next pass (one comment: 108 rejections in 36h). After
+// TERAFABX_OWN_POST_REPLY_QUALITY_REJECT_MAX rejections it is skipped by discovery for 7 days.
+const TERAFABX_OWN_POST_REPLY_QUALITY_REJECT_MAX = Math.max(1, Number(process.env.TERAFABX_OWN_POST_REPLY_QUALITY_REJECT_MAX || 3));
+const TERAFABX_OWN_POST_REPLY_QUALITY_REJECT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+function terafabxOwnPostReplyQualityRejects(state = loadTerafabxState(), now = Date.now()) {
+  const raw = state.ownPostReplyQualityRejects || {};
+  return Object.fromEntries(Object.entries(raw).filter(([, entry]) => {
+    const at = Date.parse(String(entry?.lastAt || ""));
+    return Number.isFinite(at) && now - at < TERAFABX_OWN_POST_REPLY_QUALITY_REJECT_TTL_MS;
+  }));
+}
+function terafabxOwnPostReplyQualityBlockedIds(state = {}, now = Date.now()) {
+  return new Set(Object.entries(terafabxOwnPostReplyQualityRejects(state, now))
+    .filter(([, entry]) => Number(entry?.count || 0) >= TERAFABX_OWN_POST_REPLY_QUALITY_REJECT_MAX)
+    .map(([id]) => id));
+}
+function recordTerafabxOwnPostReplyQualityReject(targetUrl, rootUrl = "", error = "", now = Date.now()) {
+  const id = parseXStatusUrl(targetUrl || "")?.id;
+  if (!id) return null;
+  const current = terafabxOwnPostReplyQualityRejects(loadTerafabxState(), now);
+  const previous = current[id] || {};
+  const entry = {
+    targetUrl: normalizeXStatusUrl(targetUrl),
+    rootUrl: rootUrl || previous.rootUrl || "",
+    count: Number(previous.count || 0) + 1,
+    firstAt: previous.firstAt || new Date(now).toISOString(),
+    lastAt: new Date(now).toISOString(),
+    lastError: String(error).slice(0, 300),
+  };
+  saveTerafabxState({ ownPostReplyQualityRejects: { ...current, [id]: entry } });
+  return entry;
 }
 
 async function collectTerafabxOwnPostConversation(postUrl, options = {}) {
@@ -13353,7 +13430,12 @@ async function postTerafabxOwnPostReplyWriteRecord(record, { onProgress = null }
   } catch (error) {
     if (error.discard || error.code === "HOME_VERIFIED_JUDGE_DISCARD") {
       removeTerafabxOwnPostReplyWrite(latest.id);
-      logEvent("terafabx_own_post_reply_write_quality_rejected", { id: latest.id, targetUrl, error: error.message });
+      const reject = recordTerafabxOwnPostReplyQualityReject(targetUrl, latest.rootUrl, error.message);
+      logEvent("terafabx_own_post_reply_write_quality_rejected", {
+        id: latest.id, targetUrl, error: error.message,
+        rejectCount: reject?.count || null,
+        blocked: Boolean(reject && reject.count >= TERAFABX_OWN_POST_REPLY_QUALITY_REJECT_MAX),
+      });
       return { status: "quality_rejected", error, record: latest };
     }
     if (isTerafabxSkippableOwnPostReplyTargetError(error)) {
