@@ -27,8 +27,14 @@ test('eligible Japanese originals pass language filter while sensitive content a
   const options = { authorHandle: 'alice', languageRegistry: registry() };
   assert.equal(home.assessHomeVerifiedOriginalContentSafety(jp, options).ok, true);
   assert.equal(home.assessHomeVerifiedOriginalContentSafety('絶対に儲かる投資をみんなに教えます', options).reason, 'japanese_sensitive_original');
-  assert.equal(home.assessHomeVerifiedOriginalContentSafety('A beautiful day for walking in the park', options).reason, 'foreign_language_dominant');
-  assert.equal(home.assessHomeVerifiedOriginalContentSafety(jp, { ...options, authorHandle: 'outsider' }).ok, false);
+  // 2026-12-01 user "외국어 글 제한 제거해": the Korean account accepts other languages (replies stay Korean).
+  assert.equal(home.assessHomeVerifiedOriginalContentSafety('A beautiful day for walking in the park', options).ok, true);
+  // Language is judged on the original text, not on the Korean summaries mixed into the full context.
+  const mixed = `${jp} 사진에는 카페 테이블 위 디저트와 숟가락이 보이며 작성자가 점심 이야기를 한다`;
+  assert.equal(home.assessHomeVerifiedOriginalContentSafety(mixed, { ...options, languageText: jp }).ok, true);
+  assert.equal(home.assessHomeVerifiedOriginalContentSafety('絶対に儲かる投資をみんなに教えます 한국어 요약 문맥입니다', { ...options, languageText: '絶対に儲かる投資をみんなに教えます' }).reason, 'japanese_sensitive_original');
+  assert.equal(home.assessHomeVerifiedOriginalContentSafety(jp, { ...options, authorHandle: 'outsider' }).ok, true);
+  assert.equal(home.assessHomeVerifiedOriginalContentSafety('絶対に儲かる投資をみんなに教えます', { ...options, authorHandle: 'outsider' }).reason, 'japanese_sensitive_original');
   assert.equal(home.isHomeVerifiedLinkOrSpaceOnlyWeakText(jp), false);
   assert.equal(home.isHomeVerifiedLinkOrSpaceOnlyWeakText('今天出去吃早餐了'), true);
 });

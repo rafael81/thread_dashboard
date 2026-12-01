@@ -6,8 +6,8 @@ import {
   CommandIcon,
   SearchIcon,
   Settings2Icon,
-  BadgeCheckIcon,
   BookOpenIcon,
+  MessagesSquareIcon,
 } from "lucide-react"
 
 import { NavMain } from "@/components/nav-main"
@@ -27,8 +27,8 @@ const viewItems = [
   // 2026-12-01: 발굴됨·게시예정·게시됨은 편성 하나로 묶고, 안에서 탭으로 나눠 본다.
   { id: "scheduled", title: "편성", icon: <CalendarClockIcon />, views: ["discovered", "scheduled", "posted"] },
   { id: "performance", title: "성과", icon: <ChartLineIcon /> },
-  { id: "automation", title: "자동화", icon: <Settings2Icon /> },
-  { id: "home-verified", title: "파란체크 자동댓글", icon: <BadgeCheckIcon /> },
+  // 2026-12-01: 자동화 + 파란체크 자동댓글 → 자동댓글 하나로 통합.
+  { id: "automation", title: "자동댓글", icon: <MessagesSquareIcon />, views: ["automation", "home-verified"] },
   { id: "service-status", title: "외부 서비스 상태", icon: <ActivityIcon /> },
   { id: "saved-articles", title: "아티클", icon: <BookOpenIcon />, href: "/articles" },
 ]
@@ -66,9 +66,7 @@ export function AppSidebar({
               : item.id === "naver-adpost"
                 ? "수익"
               : item.id === "automation"
-                ? "운영"
-                : item.id === "home-verified"
-                  ? (terafabx as { homeVerifiedComment?: { postedToday?: number } } | undefined)?.homeVerifiedComment?.postedToday ?? "파란"
+                ? "댓글"
                 : item.id === "inssider-pending"
                   ? summary.totalCount
                   : item.id === "saved-articles"

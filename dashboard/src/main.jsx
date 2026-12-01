@@ -21,7 +21,7 @@ import { toast } from "sonner";
 
 import { AppSidebar } from "@/components/app-sidebar";
 import { AutomationLiveBoard } from "@/components/automation-live-board";
-import { HomeVerifiedBoard } from "@/components/home-verified-board";
+import { AutoCommentBoard } from "@/components/auto-comment-board";
 import { ServiceStatusBoard } from "@/components/service-status-board";
 import { ChartAreaInteractive } from "@/components/chart-area-interactive";
 import { DataTable } from "@/components/data-table";
@@ -333,184 +333,11 @@ function GrokContextBlock({ context }) {
 }
 
 
-function AutomationTimelineView({
-  comments,
-  reviewComments,
-  timelinePage,
-  availableDates,
-  automationDate,
-  onAutomationDateChange,
-  automationSort,
-  onAutomationSortChange,
-  metrics,
-  onReviewAction,
-  actionBusy,
-  actionBusyKey,
-  ownPostReplyUrl,
-  onOwnPostReplyUrlChange,
-  onOwnPostReplyAction,
-  ownPostReplyResult,
-  ownPostReplyError,
-  ownPostReplyStatus,
-  commentPipeline,
-  commentDiscovery,
-  liveSnapshot,
-  liveConnectionState,
-  commentEnabled,
-  onToggleCommentAutomation,
-  onManualXHomeScan,
-  ownPostHeart,
-  onOwnPostHeartAction,
-}) {
-  return (
-    <div className="grid gap-4 px-4 lg:px-6">
-      <AutomationLiveBoard
-        liveSnapshot={liveSnapshot}
-        connectionState={liveConnectionState}
-        comments={comments}
-        reviewComments={reviewComments}
-        pipeline={commentPipeline}
-        metrics={metrics}
-        enabled={commentEnabled}
-        actionBusy={actionBusy}
-        onToggleEnabled={onToggleCommentAutomation}
-        automationDate={automationDate}
-        availableDates={availableDates}
-        onAutomationDateChange={onAutomationDateChange}
-        automationSort={automationSort}
-        onAutomationSortChange={onAutomationSortChange}
-      />
-
-      <div className="grid gap-4">
-          <Card id="comment-discovery">
-            <CardHeader>
-              <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
-                <div>
-                  <CardTitle>자동댓글 대상 발굴</CardTitle>
-                  <CardDescription>FxTwitter 팔로잉 타임라인을 순환 조회하며 최근 24시간 원글만 후보로 저장합니다.</CardDescription>
-                </div>
-                <div className="flex gap-2">
-                  <Badge variant="outline">최근 24시간</Badge>
-                  <Badge variant={commentDiscovery?.lastStatus === "degraded" ? "destructive" : "secondary"}>
-                    {commentDiscovery?.lastStatus || "대기"}
-                  </Badge>
-                </div>
-              </div>
-            </CardHeader>
-            <CardContent className="grid gap-4">
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                {[
-                  ["팔로잉", commentDiscovery?.followingCount],
-                  ["이번 조회", commentDiscovery?.attemptedCount],
-                  ["최근 후보", commentDiscovery?.candidateCount],
-                  ["후보 저장소", commentDiscovery?.targetBacklogCount],
-                ].map(([label, value]) => (
-                  <div key={label} className="rounded-lg border p-3">
-                    <div className="text-xs text-muted-foreground">{label}</div>
-                    <div className="text-xl font-semibold tabular-nums">{compact(value)}</div>
-                  </div>
-                ))}
-              </div>
-              <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
-                <span>성공 {compact(commentDiscovery?.succeededCount)}</span>
-                <span>실패 {compact(commentDiscovery?.failedCount)}</span>
-                <span>백오프 {compact(commentDiscovery?.backedOffCount)}</span>
-                <span>다음 계정 위치 {compact(commentDiscovery?.accountCursor)}</span>
-                <span>배치 {compact(commentDiscovery?.batchSize)}개</span>
-                <span>팔로잉 동기화 {formatDate(commentDiscovery?.lastFollowingSyncAt)}</span>
-              </div>
-              {commentDiscovery?.lastError ? (
-                <Alert variant="destructive">
-                  <AlertTitle>발굴 부분 실패</AlertTitle>
-                  <AlertDescription>{commentDiscovery.lastError}</AlertDescription>
-                </Alert>
-              ) : null}
-              <Button type="button" variant="outline" disabled={actionBusy} onClick={onManualXHomeScan}>
-                X 홈 1회 스캔
-              </Button>
-              <p className="text-xs text-muted-foreground">진단 버튼을 누를 때만 Chrome 9224의 X 홈을 1회 열며, 자동 발굴은 X 홈을 사용하지 않습니다.</p>
-            </CardContent>
-          </Card>
-
-          <OwnPostReplyControl
-            value={ownPostReplyUrl}
-            onChange={onOwnPostReplyUrlChange}
-            onAction={onOwnPostReplyAction}
-            busyKey={actionBusyKey}
-            result={ownPostReplyResult}
-            error={ownPostReplyError}
-            status={ownPostReplyStatus}
-          />
-
-          <div className="rounded-lg border">
-            <div className="border-b p-4">
-              <div className="font-medium">게시 완료 댓글 타임라인</div>
-              <div className="text-sm text-muted-foreground">
-                실제 X에 작성된 자동댓글 · {automationDate === "all" ? "전체 날짜" : automationDate} · 전체 {compact(metrics.commentCount)}개
-                {timelinePage?.truncated ? ` · 최근 ${compact(comments.length)}개 표시` : ""}
-              </div>
-            </div>
-            {comments.length ? (
-              <div className="divide-y">
-                {comments.map((item) => (
-                  <article key={`${item.at}-${item.targetUrl || item.replyUrl}`} className="grid grid-cols-[44px_minmax(0,1fr)] gap-3 p-4">
-                    <ProfileAvatar profile={item.follower} targetUrl={item.targetUrl} />
-                    <div className="grid min-w-0 gap-2">
-                      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <Badge variant={item.manual ? "outline" : "secondary"}>{item.manual ? "수동" : "자동"}</Badge>
-                          <Badge variant="outline">{item.qualitySource === "local" ? "로컬" : "독립 심사"} {compact(item.qualityScore)}점</Badge>
-                          <span className="text-sm font-medium tabular-nums">{formatDate(item.at)}</span>
-                          {item.follower?.handle ? (
-                            <span className="text-sm text-muted-foreground">@{item.follower.handle}</span>
-                          ) : null}
-                        </div>
-                        {item.replyUrl || item.targetUrl ? (
-                          <Button variant="ghost" size="sm" asChild>
-                            <a href={item.replyUrl || item.targetUrl} target="_blank" rel="noreferrer">
-                              X에서 보기
-                              <ExternalLinkIcon data-icon="inline-end" />
-                            </a>
-                          </Button>
-                        ) : null}
-                      </div>
-                      <p className="text-base font-medium leading-relaxed">{item.comment || "댓글 내용 없음"}</p>
-                      {(item.targetText || item.grokContext || item.grokComment) ? (
-                        <div className="grid gap-2 rounded-md border bg-muted/20 p-3 text-sm">
-                          {item.targetText ? (
-                            <div className="grid gap-1">
-                              <div className="text-xs font-medium text-muted-foreground">X 추출 문맥</div>
-                              <p className="line-clamp-2 text-muted-foreground">{item.targetText}</p>
-                            </div>
-                          ) : null}
-                          <GrokContextBlock context={item.grokContext} />
-                          {item.grokComment ? (
-                            <div className="grid gap-1">
-                              <div className="text-xs font-medium text-muted-foreground">Gemini 후보</div>
-                              <p className="text-muted-foreground">{item.grokComment}</p>
-                            </div>
-                          ) : null}
-                        </div>
-                      ) : null}
-                    </div>
-                  </article>
-                ))}
-              </div>
-            ) : (
-              <div className="p-6 text-sm text-muted-foreground">
-                선택한 날짜의 댓글 기록이 없습니다.
-              </div>
-            )}
-          </div>
-      </div>
-    </div>
-  );
-}
-
 function Dashboard() {
   const removedViews = new Set(["inssider-pending", "coupang-performance", "naver-adpost"]);
   const requestedView = new URLSearchParams(location.search).get("view") || "discovered";
-  const initialView = removedViews.has(requestedView) ? "discovered" : requestedView;
+  // 2026-12-01: 파란체크 자동댓글 merged into the 자동댓글 (automation) view.
+  const initialView = removedViews.has(requestedView) ? "discovered" : requestedView === "home-verified" ? "automation" : requestedView;
   const initialGroup = new URLSearchParams(location.search).get("group") || "";
   const [view, setView] = useState(initialView);
   const [group, setGroup] = useState(initialGroup);
@@ -533,6 +360,7 @@ function Dashboard() {
   const [automationSort, setAutomationSort] = useState("desc");
   const [automationLiveSnapshot, setAutomationLiveSnapshot] = useState(null);
   const [automationLiveConnection, setAutomationLiveConnection] = useState("idle");
+  const [funnelLoading, setFunnelLoading] = useState(false);
 
   function changeView(nextView) {
     if (nextView === view) return;
@@ -542,12 +370,34 @@ function Dashboard() {
     setView(nextView);
   }
 
+  // 자동댓글 = automation dashboard + 파란체크 dashboard + 24h funnel, loaded together.
+  async function loadAutoComment(date) {
+    const [dashboard, homeVerified, funnel] = await Promise.all([
+      api(`/api/discovery/dashboard?view=automation&date=${encodeURIComponent(date)}`),
+      api(`/api/discovery/home-verified-dashboard?date=all`).catch(() => null),
+      api("/api/auto-comment/funnel").catch(() => null),
+    ]);
+    return { ...dashboard, homeVerified, funnel };
+  }
+
+  async function refreshFunnel() {
+    setFunnelLoading(true);
+    try {
+      const funnel = await api("/api/auto-comment/funnel?refresh=1");
+      setData((current) => (current ? { ...current, funnel } : current));
+    } catch (err) {
+      toast.error(err.message);
+    } finally {
+      setFunnelLoading(false);
+    }
+  }
+
   async function load(nextView = view, options = {}) {
     setError("");
     const result = nextView === "service-status"
             ? await api(`/api/service-status${options.force ? "?refresh=1" : ""}`)
-          : nextView === "home-verified"
-            ? await api(`/api/discovery/home-verified-dashboard?date=${encodeURIComponent(options.automationDate || automationDate)}`)
+          : nextView === "automation"
+            ? await loadAutoComment(options.automationDate || automationDate)
           : await api(`/api/discovery/dashboard?view=${encodeURIComponent(nextView)}${nextView === "discovered" && (options.group ?? group) ? `&group=${encodeURIComponent(options.group ?? group)}` : ""}${nextView === "automation" ? `&date=${encodeURIComponent(options.automationDate || automationDate)}` : ""}`);
     setData(result);
     setTitleEdits((current) => Object.fromEntries((result.rows || []).map((row) => [
@@ -1100,8 +950,8 @@ function Dashboard() {
         />
         <SidebarInset>
           <SiteHeader
-            title={view === "performance" ? "성과" : view === "service-status" ? "외부 서비스 상태" : view === "automation" ? "자동화 운영" : view === "home-verified" ? "파란체크 자동댓글" : ["discovered", "scheduled", "posted"].includes(view) ? "편성" : "Threads 발굴 대시보드"}
-            subtitle={view === "performance" ? "내 글 조회·반응 · 팔로워 추이 · 시리즈별 성과" : ["discovered", "scheduled", "posted"].includes(view) ? "편성 · 발굴됨 / 게시예정 / 게시됨" : view === "service-status" ? "Cloudflare 사용량 · fxtwitter · 댓글 수집 API · Gemini · Claude · Grok · X 호출 상태" : view === "automation" ? "실시간 파이프라인 · 자동댓글 기록 · 병목 상태" : view === "home-verified" ? "개인 파란체크 원글 자동댓글 · 대기 큐 · 게시 타임라인" : "좋아요 1000+ · 미디어 포함 · X 수동 검토/예약 워크플로우"}
+            title={view === "performance" ? "성과" : view === "service-status" ? "외부 서비스 상태" : view === "automation" ? "자동댓글" : ["discovered", "scheduled", "posted"].includes(view) ? "편성" : "Threads 발굴 대시보드"}
+            subtitle={view === "performance" ? "내 글 조회·반응 · 팔로워 추이 · 시리즈별 성과" : ["discovered", "scheduled", "posted"].includes(view) ? "편성 · 발굴됨 / 게시예정 / 게시됨" : view === "service-status" ? "Cloudflare 사용량 · fxtwitter · 댓글 수집 API · Gemini · Claude · Grok · X 호출 상태" : view === "automation" ? "파란체크 원글 · 내 글 대댓글 · 대기열 · 24시간 퍼널" : "좋아요 1000+ · 미디어 포함 · X 수동 검토/예약 워크플로우"}
             autoRefresh={autoRefresh}
             busy={controlsBusy}
             onRefresh={() => runAction("refresh-data", () => load(view), "새로고침 완료")}
@@ -1134,55 +984,56 @@ function Dashboard() {
                 </div>
               ) : null}
 
-              {view === "home-verified" ? (
-                <HomeVerifiedBoard
-                  status={data?.status || data?.terafabx?.homeVerifiedComment}
-                  timeline={data?.timeline || []}
-                  pending={data?.pending || []}
-                  availableDates={data?.availableDates || []}
-                  selectedDate={automationDate}
+              {view === "automation" ? (
+                <AutoCommentBoard
+                  homeVerified={data?.homeVerified}
+                  terafabx={data?.terafabx}
+                  funnel={data?.funnel}
+                  funnelLoading={funnelLoading}
+                  onRefreshFunnel={refreshFunnel}
+                  comments={sortedComments}
+                  automationDate={automationDate}
+                  availableDates={availableDates}
                   onDateChange={setAutomationDate}
                   sort={automationSort}
                   onSortChange={setAutomationSort}
-                  lastDiscovery={data?.lastDiscovery}
-                  lastDiscoveryAt={data?.lastDiscoveryAt}
-                  lastDeadTargetDiscard={data?.lastDeadTargetDiscard}
                   actionBusy={controlsBusy}
                   actionBusyKey={busy}
-                  onAction={runHomeVerifiedCommentAction}
-                />
-              ) : view === "automation" ? (
-                <AutomationTimelineView
-                  comments={sortedComments}
-                  reviewComments={sortedReviewComments}
-                  timelinePage={automation.timelinePage}
-                  availableDates={availableDates}
-                  automationDate={automationDate}
-                  onAutomationDateChange={setAutomationDate}
-                  automationSort={automationSort}
-                  onAutomationSortChange={setAutomationSort}
-                  metrics={automationMetrics}
-                  onReviewAction={runTerafabxReviewAction}
-                  actionBusy={controlsBusy}
-                  actionBusyKey={busy}
-                  ownPostReplyUrl={ownPostReplyUrl}
-                  onOwnPostReplyUrlChange={(value) => {
-                    setOwnPostReplyUrl(value);
-                    setOwnPostReplyError("");
-                  }}
-                  onOwnPostReplyAction={runOwnPostReplyAction}
-                  ownPostReplyResult={ownPostReplyResult}
-                  ownPostReplyError={ownPostReplyError}
-                  ownPostHeart={data?.terafabx?.ownPostHeart}
-                  onOwnPostHeartAction={runOwnPostHeartAction}
-                  ownPostReplyStatus={data?.terafabx?.ownPostReply}
-                  commentPipeline={data?.terafabx?.commentPipeline}
-                  commentDiscovery={data?.terafabx?.commentDiscovery}
-                  liveSnapshot={automationLiveSnapshot}
-                  liveConnectionState={automationLiveConnection}
-                  commentEnabled={data?.terafabx?.comment?.enabled}
-                  onToggleCommentAutomation={(nextEnabled) => runTerafabx("comment", nextEnabled ? "enable" : "disable")}
+                  onHomeVerifiedAction={runHomeVerifiedCommentAction}
+                  onToggleOwnReply={(nextEnabled) => runTerafabx("comment", nextEnabled ? "enable" : "disable")}
                   onManualXHomeScan={() => runTerafabx("x-home-scan", "run")}
+                  ownPostReplySlot={(
+                    <OwnPostReplyControl
+                      value={ownPostReplyUrl}
+                      onChange={(value) => {
+                        setOwnPostReplyUrl(value);
+                        setOwnPostReplyError("");
+                      }}
+                      onAction={runOwnPostReplyAction}
+                      busyKey={busy}
+                      result={ownPostReplyResult}
+                      error={ownPostReplyError}
+                      status={data?.terafabx?.ownPostReply}
+                    />
+                  )}
+                  liveBoardSlot={(
+                    <AutomationLiveBoard
+                      liveSnapshot={automationLiveSnapshot}
+                      connectionState={automationLiveConnection}
+                      comments={sortedComments}
+                      reviewComments={sortedReviewComments}
+                      pipeline={data?.terafabx?.commentPipeline}
+                      metrics={automationMetrics}
+                      enabled={data?.terafabx?.comment?.enabled}
+                      actionBusy={controlsBusy}
+                      onToggleEnabled={(nextEnabled) => runTerafabx("comment", nextEnabled ? "enable" : "disable")}
+                      automationDate={automationDate}
+                      availableDates={availableDates}
+                      onAutomationDateChange={setAutomationDate}
+                      automationSort={automationSort}
+                      onAutomationSortChange={setAutomationSort}
+                    />
+                  )}
                 />
               ) : (
                 <>

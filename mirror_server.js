@@ -26,6 +26,7 @@ const xAccountIdentity = require("./lib/x-account-identity");
 const contentLanguage = require("./lib/content-language");
 const serviceStatus = require("./lib/service-status");
 const cloudflareUsage = require("./lib/cloudflare-usage");
+const autoCommentFunnel = require("./lib/auto-comment-funnel");
 const performanceMetrics = require("./lib/performance-metrics");
 const {
   isHomeVerifiedUpstreamPath,
@@ -3233,6 +3234,18 @@ async function terafabxConversationAncestors(status, maxDepth = 8) {
   }
   return null;
 }
+// 24h funnel for the merged 자동댓글 view; reading the log tail takes ~1s, so cache it for 5 minutes.
+let autoCommentFunnelCache = null;
+let autoCommentFunnelInFlight = null;
+async function getAutoCommentFunnel({ force = false } = {}) {
+  if (!force && autoCommentFunnelCache && Date.now() - autoCommentFunnelCache.atMs < 5 * 60 * 1000) return autoCommentFunnelCache.value;
+  if (!autoCommentFunnelInFlight) {
+    autoCommentFunnelInFlight = autoCommentFunnel.computeAutoCommentFunnel(LOG_PATH)
+      .then((value) => { autoCommentFunnelCache = { atMs: Date.now(), value }; return value; })
+      .finally(() => { autoCommentFunnelInFlight = null; });
+  }
+  return autoCommentFunnelInFlight;
+}
 async function verifyCommentMediaBeforePublication(targetUrl, reply, options = {}) {
   const status = await fetchCommentSourceStatus(targetUrl);
   const target = { url: normalizeXStatusUrl(targetUrl), targetId: String(status.id), targetText: normalizeFxTwitterV2Status(status).text, kind: options.xResourceKind === "homeVerified" ? "home_verified_original" : undefined };
@@ -3949,32 +3962,46 @@ async function postTerafabxHomeVerifiedWriteRecord(record) {
   // happen after it, and the post gap itself is unchanged.
   const gapDeadlineMs = Date.now() + Math.max(0, delayMs);
   let preJudged = null;
+  // Recheck after queue waits: an old queue approval is not approval for today's context.
+  // 2026-12-01 (user "응 둘 다 고쳐"): the time re-audit (Gemini, 2-5 min) also runs inside the gap now;
+  // it is repeated after the wait only if it expired meanwhile (time-sensitive audits last 60s).
+  const refreshAndCheck = async () => {
+    const refreshed = await refreshHomeVerifiedWriteReview(latest);
+    latest = refreshed.record;
+    if (refreshed.refreshed) latest = persistTerafabxHomeVerifiedWrite(latest);
+    return assessTerafabxHomeVerifiedWriteQuality(latest);
+  };
+  const failQuality = (quality) => {
+    if (homeVerifiedCommentLib.homeVerifiedNeedsReviewRefresh(quality)) {
+      throw new Error(`댓글 재검수 유효시간 경과: ${quality.errors.join(",")}`);
+    }
+    const error = new Error(`댓글 게시 직전 검수 탈락: ${quality.errors.join(",")}`);
+    error.code = "HOME_VERIFIED_JUDGE_DISCARD";
+    throw error;
+  };
   try {
+    const refreshStartedMs = Date.now();
+    const earlyQuality = await refreshAndCheck();
+    const refreshMs = Date.now() - refreshStartedMs;
+    if (!earlyQuality.ok) failQuality(earlyQuality);
     try {
       const judgedComment = latest.prepared?.comment;
       const startedMs = Date.now();
       const publication = await verifyCommentMediaBeforePublication(latest.targetUrl, judgedComment, { xResourceKind: "homeVerified" });
       preJudged = { comment: judgedComment, publication };
-      logEvent("terafabx_home_verified_prejudged", { targetUrl: latest.targetUrl, judgeMs: Date.now() - startedMs, waitLeftMs: Math.max(0, gapDeadlineMs - Date.now()) });
+      logEvent("terafabx_home_verified_prejudged", { targetUrl: latest.targetUrl, refreshMs, judgeMs: Date.now() - startedMs, waitLeftMs: Math.max(0, gapDeadlineMs - Date.now()) });
     } catch (error) {
       if (error.discard || error.code === "HOME_VERIFIED_JUDGE_DISCARD") throw error;
       logEvent("terafabx_home_verified_prejudge_error", { targetUrl: latest.targetUrl, error: String(error.message).slice(0, 300) });
     }
     const remainingMs = gapDeadlineMs - Date.now();
     if (remainingMs > 0) await sleep(remainingMs);
-    // Recheck after pacing delays: an old queue approval is not approval for today's context.
-    const refreshed = await refreshHomeVerifiedWriteReview(latest);
-    latest = refreshed.record;
-    if (refreshed.refreshed) latest = persistTerafabxHomeVerifiedWrite(latest);
-    const finalQuality = assessTerafabxHomeVerifiedWriteQuality(latest);
-    if (!finalQuality.ok) {
-      if (homeVerifiedCommentLib.homeVerifiedNeedsReviewRefresh(finalQuality)) {
-        throw new Error(`댓글 재검수 유효시간 경과: ${finalQuality.errors.join(",")}`);
-      }
-      const error = new Error(`댓글 게시 직전 검수 탈락: ${finalQuality.errors.join(",")}`);
-      error.code = "HOME_VERIFIED_JUDGE_DISCARD";
-      throw error;
+    let finalQuality = assessTerafabxHomeVerifiedWriteQuality(latest);
+    if (!finalQuality.ok && homeVerifiedCommentLib.homeVerifiedNeedsReviewRefresh(finalQuality)) {
+      logEvent("terafabx_home_verified_refresh_after_wait", { targetUrl: latest.targetUrl, errors: finalQuality.errors });
+      finalQuality = await refreshAndCheck();
     }
+    if (!finalQuality.ok) failQuality(finalQuality);
     // 같은 브라우저 세션에서 원글 하트 후 댓글 게시. 하트 실패(deferred)는 게시를 막지 않는다.
     const heart = await attemptTerafabxReplyHeart(latest.targetUrl, {
       rootUrl: latest.rootUrl || latest.targetUrl,
@@ -27785,6 +27812,16 @@ const server = http.createServer(async (req, res) => {
       json(res, 200, { ok: true, handle: REQUIRED_X_HANDLE, ...performanceMetrics.performanceReport({ store: performanceStore, roots, days }) });
     } catch (error) {
       logEvent("performance_api_error", { error: error.message });
+      json(res, 500, { ok: false, error: error.message });
+    }
+    return;
+  }
+  if (req.method === "GET" && (req.url === "/api/auto-comment/funnel" || req.url.startsWith("/api/auto-comment/funnel?"))) {
+    try {
+      const force = new URL(req.url, "http://localhost").searchParams.get("refresh") === "1";
+      json(res, 200, await getAutoCommentFunnel({ force }));
+    } catch (error) {
+      logEvent("auto_comment_funnel_api_error", { error: error.message });
       json(res, 500, { ok: false, error: error.message });
     }
     return;

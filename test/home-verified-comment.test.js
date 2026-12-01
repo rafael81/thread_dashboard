@@ -157,8 +157,8 @@ test("P0 rejects foreign-dominant, link-only, medical, tax originals", () => {
   const foreign = classifyHomeVerifiedOriginalCandidate(sampleOriginal({
     text: "Gözleri kocaman olan potoyu görmezden gelirsen uğursuzluk gelsin bugün de devam.",
   }));
-  assert.equal(foreign.ok, false);
-  assert.ok(foreign.reasons.includes("foreign_language_dominant"));
+  // 2026-12-01 user "외국어 글 제한 제거해": foreign-language originals are no longer rejected for language.
+  assert.ok(!foreign.reasons.includes("foreign_language_dominant"));
 
   const linkOnly = classifyHomeVerifiedOriginalCandidate(sampleOriginal({
     text: "https://x.com/i/spaces/1NGarrgQRZvJj",
@@ -507,7 +507,7 @@ test("tally-style reject reasons covered by content safety reason codes", () => 
     "medical_sensitive_original",
     "tax_or_politics_original",
     "link_or_space_only_weak_text",
-    "foreign_language_dominant",
+    null, // 2026-12-01: foreign-language originals are no longer rejected on the Korean account.
   ]);
 });
 

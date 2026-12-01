@@ -270,16 +270,17 @@ const {
 } = require('../scripts/gemini_custom_prompt.js');
 
 test('automation dashboard shows FxTwitter discovery diagnostics and a manual X home scan', () => {
-  const source = fs.readFileSync(path.join(__dirname, '..', 'dashboard', 'src', 'main.jsx'), 'utf8');
-  assert.match(source, /FxTwitter 팔로잉/);
-  assert.match(source, /최근 24시간/);
-  assert.match(source, /followingCount/);
-  assert.match(source, /failedCount/);
-  assert.match(source, /targetBacklogCount/);
-  assert.match(source, /runTerafabx\("x-home-scan", "run"\)/);
-  assert.match(source, /X 홈 1회 스캔/);
-  assert.match(source, /commentDiscovery=\{data\?\.terafabx\?\.commentDiscovery\}/);
-  assert.match(source, /onManualXHomeScan=\{\(\) => runTerafabx\("x-home-scan", "run"\)\}/);
+  // 2026-12-01: the 자동댓글 view moved into components/auto-comment-board.jsx.
+  const main = fs.readFileSync(path.join(__dirname, '..', 'dashboard', 'src', 'main.jsx'), 'utf8');
+  const board = fs.readFileSync(path.join(__dirname, '..', 'dashboard', 'src', 'components', 'auto-comment-board.jsx'), 'utf8');
+  assert.match(board, /FxTwitter 팔로잉/);
+  assert.match(board, /최근 24시간/);
+  assert.match(board, /followingCount/);
+  assert.match(board, /failedCount/);
+  assert.match(board, /targetBacklogCount/);
+  assert.match(board, /X 홈 1회 스캔/);
+  assert.match(board, /commentDiscovery=\{terafabx\?\.commentDiscovery\}/);
+  assert.match(main, /onManualXHomeScan=\{\(\) => runTerafabx\("x-home-scan", "run"\)\}/);
 });
 
 test('discovery list exposes auto schedule beside the overflow menu instead of inside it', () => {
