@@ -3943,8 +3943,25 @@ async function postTerafabxHomeVerifiedWriteRecord(record) {
     lastCompletedAtMs: terafabxHomeVerifiedCommentXWriterLastCompletedAtMs,
     desiredGapMs,
   });
-  if (delayMs > 0) await sleep(delayMs);
+  // 2026-12-01 (user "게시 대기 없게 빨리빨리 게시하려면 ?" → "응 1번 적용해"): the ~70s pre-post
+  // source/media judge used to run after the 3-min pacing wait, so each comment took ~5-7 min and the
+  // queue waited ~2h. Run the judge inside the wait; the time-sensitive refresh, heart and posting still
+  // happen after it, and the post gap itself is unchanged.
+  const gapDeadlineMs = Date.now() + Math.max(0, delayMs);
+  let preJudged = null;
   try {
+    try {
+      const judgedComment = latest.prepared?.comment;
+      const startedMs = Date.now();
+      const publication = await verifyCommentMediaBeforePublication(latest.targetUrl, judgedComment, { xResourceKind: "homeVerified" });
+      preJudged = { comment: judgedComment, publication };
+      logEvent("terafabx_home_verified_prejudged", { targetUrl: latest.targetUrl, judgeMs: Date.now() - startedMs, waitLeftMs: Math.max(0, gapDeadlineMs - Date.now()) });
+    } catch (error) {
+      if (error.discard || error.code === "HOME_VERIFIED_JUDGE_DISCARD") throw error;
+      logEvent("terafabx_home_verified_prejudge_error", { targetUrl: latest.targetUrl, error: String(error.message).slice(0, 300) });
+    }
+    const remainingMs = gapDeadlineMs - Date.now();
+    if (remainingMs > 0) await sleep(remainingMs);
     // Recheck after pacing delays: an old queue approval is not approval for today's context.
     const refreshed = await refreshHomeVerifiedWriteReview(latest);
     latest = refreshed.record;
@@ -3974,9 +3991,14 @@ async function postTerafabxHomeVerifiedWriteRecord(record) {
       deferred: heart.deferred,
       error: heart.error,
     });
+    // Reuse the judge only if the refresh left the comment text unchanged; otherwise judge again.
+    const mediaPublication = preJudged && preJudged.comment === latest.prepared.comment ? preJudged.publication : null;
+    if (preJudged && !mediaPublication) commentMedia.cleanup(preJudged.publication?.target?.mediaReview);
+    preJudged = null;
     const posted = await postTerafabxReply(latest.targetUrl, latest.prepared.comment, {
       headless: true,
       xResourceKind: "homeVerified",
+      ...(mediaPublication ? { mediaPublication } : {}),
       lockAction: "home-verified-comment-writer",
       cleanupHeadless: true,
       verifyRelationship: true,
@@ -4010,6 +4032,7 @@ async function postTerafabxHomeVerifiedWriteRecord(record) {
     });
     return { status: "posted", history, posted };
   } catch (error) {
+    if (preJudged) commentMedia.cleanup(preJudged.publication?.target?.mediaReview);
     if (error.code === "HOME_VERIFIED_JUDGE_DISCARD") {
       removeTerafabxHomeVerifiedWrite(latest.id);
       logEvent("terafabx_home_verified_write_quality_rejected", { id: latest.id, targetUrl: latest.targetUrl, error: error.message });
@@ -12253,7 +12276,9 @@ function terafabxPendingCommentFailureDisposition(item = {}, error, maxAttempts 
 async function postTerafabxReply(targetUrl, comment, options = {}) {
   const assertPublicationNotHeld = () => { if (!options.manual && fs.existsSync(path.join(__dirname, ".data", "comment-publication-hold.json"))) throw new Error("댓글 감독 검수 개선 중: 자동 게시 보류"); };
   assertPublicationNotHeld();
-  const mediaPublication = options.validate === false ? null : await verifyCommentMediaBeforePublication(targetUrl, comment, options);
+  // options.mediaPublication: a judge result the caller already obtained for this exact comment.
+  const mediaPublication = options.validate === false ? null
+    : (options.mediaPublication || await verifyCommentMediaBeforePublication(targetUrl, comment, options));
   assertPublicationNotHeld();
   // User requested headless comment writing, including replies on our own posts.
   options = { ...options, headless: true };
